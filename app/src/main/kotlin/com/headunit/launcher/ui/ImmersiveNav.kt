@@ -178,13 +178,15 @@ private val Teal = GmGreen
 internal fun turnCardPair(engine: NavEngine): Pair<Color, Color> {
     val signs = if (engine.prefs.turnCardColour() == "signs")
         com.headunit.launcher.SignColours.card(engine.detectedCountry, engine.onMotorway == true) else null
+    val md3 = engine.prefs.s(PreferenceKeys.APP_STYLE, "classic") == "md3"
+    val defaultPair = if (md3) Color(0xFF0F6D4F) to Color(0xFF0A4D38) else GmGreen to GmGreenDeep
     return when (engine.prefs.turnCardColour()) {
         "black" -> Color(0xFF0A0A0A) to Color(0xFF000000)
         "blue" -> Color(0xFF2F6BF6) to Color(0xFF2558D6)
         "grey" -> Color(0xFF373A40) to Color(0xFF26282C)
         "navy" -> Color(0xFF142864) to Color(0xFF0C1A44)
         "purple" -> Color(0xFF462870) to Color(0xFF2E1A4C)
-        else -> if (signs != null) Color(signs.first) to Color(signs.second) else GmGreen to GmGreenDeep
+        else -> if (signs != null) Color(signs.first) to Color(signs.second) else defaultPair
     }
 }
 
@@ -213,10 +215,12 @@ private val LocalInRail = androidx.compose.runtime.staticCompositionLocalOf { fa
 @Composable
 private fun ImmCircle(onClick: () -> Unit, size: Dp = 52.dp, active: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     val c = LocalVw.current
+    val railShape = if (c.md3) RoundedCornerShape((size - 8.dp) * 0.34f) else btnShape(c.rich, size - 8.dp)
+    val freeShape = if (c.md3) RoundedCornerShape(size * 0.34f) else btnShape(c.rich, size)
     Box(
-        // (Horizon: a rounded square, as the buttons in Mapbox's navigation demo)
-        if (LocalInRail.current) Modifier.size(size).pressClick(onClick).padding(4.dp).clip(btnShape(c.rich, size - 8.dp)).background(if (active) c.accent else Color.Transparent)
-        else Modifier.size(size).panel(6.dp, btnShape(c.rich, size), if (active) c.accent else c.surface).pressClick(onClick),
+        // (Horizon: a rounded square; MD3 Expressive: a soft squircle)
+        if (LocalInRail.current) Modifier.size(size).pressClick(onClick).padding(4.dp).clip(railShape).background(if (active) c.accent else Color.Transparent)
+        else Modifier.size(size).panel(6.dp, freeShape, if (active) c.accent else c.surface).pressClick(onClick),
         contentAlignment = Alignment.Center, content = content,
     )
 }
@@ -1501,7 +1505,7 @@ private fun TripArea(engine: NavEngine, shareEta: () -> Unit, narrow: Boolean = 
         }
         eta?.let { e ->
             val dc = delayTint(e.delayMin, c.surface)
-            val shape = Look.CardShape
+            val shape = if (c.md3) RoundedCornerShape(28.dp) else Look.CardShape
             // landscape: the card is only as wide as its contents (figures, then the buttons close by), and the route bar matches that width.
             // portrait: full width, with the buttons under the figures.
             val dens = androidx.compose.ui.platform.LocalDensity.current
@@ -1818,6 +1822,26 @@ private fun SpeedBlockFixedText(engine: NavEngine) {
     if (carCompactSpeed(engine)) { SpeedPill(engine, show, k); return }
     // swapped round (Settings > Speed display > Big speed limit sign): only with a limit known, else the speedometer as usual
     if (show && lim != null && engine.prefs.b(PreferenceKeys.SPEED_SWAP, false)) { SwappedSpeed(engine, k); return }
+    // MD3 Expressive: corner-morphing squircle speedometer (24dp normal -> 16dp when over limit)
+    if (c.md3) {
+        val over = shownOver(engine)
+        val corner by androidx.compose.animation.core.animateDpAsState(if (over) 16.dp else 24.dp, androidx.compose.animation.core.tween(220), label = "md3SpdCorner")
+        val cs = androidx.compose.material3.MaterialTheme.colorScheme
+        val bg = if (over) cs.errorContainer else c.surface
+        val fg = if (over) cs.onErrorContainer else (speedTint(engine) ?: c.text)
+        Column(
+            Modifier.width(82.dp).panel(8.dp, RoundedCornerShape(corner), bg).padding(top = if (lim != null) 7.dp else 8.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (lim != null) SpeedLimitSign(engine, 64.dp)
+            if (show) {
+                Text("${Math.round((shownSpeed(engine) ?: 0.0) * k)}", color = fg, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    modifier = Modifier.padding(top = if (lim != null) 4.dp else 0.dp))
+                Text(if (engine.imperial) "mph" else "km/h", color = if (over) fg.copy(alpha = 0.8f) else c.sub, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+        return
+    }
     // the Horizon theme: the limit sign on top of a dark block with your speed in it, as in Mapbox's navigation demo
     if (c.rich) {
         Column(Modifier.width(78.dp).panel(8.dp, RoundedCornerShape(20.dp), c.surface).padding(top = if (lim != null) 7.dp else 8.dp, bottom = 8.dp),
@@ -2547,8 +2571,8 @@ private fun HomeSheet(engine: NavEngine, media: Boolean, screenH: Dp, onOffline:
 private fun ImmSearch(engine: NavEngine, q: String, onQ: (String) -> Unit, locked: Boolean, focus: FocusRequester, voice: () -> Unit, onSettings: (() -> Unit)? = null, showFold: Boolean = true, onFocus: (Boolean) -> Unit = {},
     foldOpen: Boolean? = null, onFold: (() -> Unit)? = null) { TextSides {
     val c = LocalVw.current
-    // (Horizon: a rounded rectangle rather than a pill, with a square mic button)
-    val shape = if (c.rich) RoundedCornerShape(18.dp) else RoundedCornerShape(30.dp)
+    // (Horizon: a rounded rectangle rather than a pill, with a square mic button; MD3 Expressive: 28dp pill with squircle mic)
+    val shape = if (c.md3) RoundedCornerShape(28.dp) else if (c.rich) RoundedCornerShape(18.dp) else RoundedCornerShape(30.dp)
     Box(Modifier.fillMaxWidth().height(60.dp).panel(10.dp, shape, c.surface)) {
         TextField(
             value = q, onValueChange = onQ, enabled = !locked,
@@ -2570,7 +2594,7 @@ private fun ImmSearch(engine: NavEngine, q: String, onQ: (String) -> Unit, locke
                     }, contentAlignment = Alignment.Center) {
                         Icon(if (open) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, if (open) L.t("Hide saved and recent") else L.t("Show saved and recent"), tint = c.sub, modifier = Modifier.size(26.dp))
                     }
-                    Box(Modifier.padding(end = 8.dp).size(44.dp).clip(btnShape(c.rich, 44.dp)).background(c.accent).pressClick { voice() }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.padding(end = 8.dp).size(44.dp).clip(if (c.md3) RoundedCornerShape(14.dp) else btnShape(c.rich, 44.dp)).background(c.accent).pressClick { voice() }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Rounded.Mic, L.t("Voice search"), tint = Color.White, modifier = Modifier.size(23.dp))
                     }
                 }

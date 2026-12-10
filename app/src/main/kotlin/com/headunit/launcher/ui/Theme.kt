@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
 import com.headunit.launcher.Sun
 
 data class Vw(
@@ -24,12 +25,75 @@ data class Vw(
     val mapTint: Color = Color.Transparent,
     /** Settings › Screen › App theme › Horizon: flat cards and rounded-square buttons, after Mapbox's navigation demo (see [richVw] and [btnShape]). */
     val rich: Boolean = false,
+    /** Settings › Screen › App theme › MD3 Expressive: Material 3 tonal surfaces, expressive squircles and dynamic HUD shapes. */
+    val md3: Boolean = false,
 )
 
 val DarkVw = Vw(true, Color(0xFF08090B), Color(0xFF232326), Color(0xFF303034), Color(0xFFF4F5F7), Color(0xFF9A9AA3), Color(0xFF3FA9F5), Color(0xFF3C3C41), Color(0xFF2A2A2D), Color(0xFF151517))
 val LightVw = Vw(false, Color(0xFFB0B8C8), Color(0xFFE6E9F0), Color(0xFFD9DDE7), Color(0xFF14171C), Color(0xFF59616D), Color(0xFF0B79D0), Color(0xFFBCC2CB), Color(0xFFD9DDE3), Color(0xFFE8EBEF))
 
 val LocalVw = staticCompositionLocalOf { DarkVw }
+val LocalMd3Expressive = staticCompositionLocalOf { false }
+
+val ExpressiveShapes = androidx.compose.material3.Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp),
+    small = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+    medium = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+    large = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+    extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+)
+
+val Md3DarkExpressive = darkColorScheme(
+    primary = Color(0xFF9ECAFF),
+    onPrimary = Color(0xFF003258),
+    primaryContainer = Color(0xFF00497D),
+    onPrimaryContainer = Color(0xFFD1E4FF),
+    secondary = Color(0xFFBDC7DC),
+    onSecondary = Color(0xFF273141),
+    secondaryContainer = Color(0xFF3E4758),
+    onSecondaryContainer = Color(0xFFD9E3F9),
+    tertiary = Color(0xFFFFB784),
+    onTertiary = Color(0xFF4F2500),
+    background = Color(0xFF101418),
+    onBackground = Color(0xFFE1E2E8),
+    surface = Color(0xFF101418),
+    onSurface = Color(0xFFE1E2E8),
+    surfaceVariant = Color(0xFF43474E),
+    onSurfaceVariant = Color(0xFFC3C7D0),
+    surfaceContainerLowest = Color(0xFF0B0E12),
+    surfaceContainerLow = Color(0xFF181C20),
+    surfaceContainer = Color(0xFF1C2024),
+    surfaceContainerHigh = Color(0xFF272A2F),
+    surfaceContainerHighest = Color(0xFF32353A),
+    outline = Color(0xFF8D9199),
+    outlineVariant = Color(0xFF43474E),
+)
+
+val Md3LightExpressive = lightColorScheme(
+    primary = Color(0xFF0061A4),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD1E4FF),
+    onPrimaryContainer = Color(0xFF001D36),
+    secondary = Color(0xFF535F70),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD7E3F7),
+    onSecondaryContainer = Color(0xFF101C2B),
+    tertiary = Color(0xFF8B5000),
+    onTertiary = Color(0xFFFFFFFF),
+    background = Color(0xFFF7F9FF),
+    onBackground = Color(0xFF181C20),
+    surface = Color(0xFFF7F9FF),
+    onSurface = Color(0xFF181C20),
+    surfaceVariant = Color(0xFFDFE2EB),
+    onSurfaceVariant = Color(0xFF43474E),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF1F4FA),
+    surfaceContainer = Color(0xFFEBEFF5),
+    surfaceContainerHigh = Color(0xFFE5E9EF),
+    surfaceContainerHighest = Color(0xFFDFE3E9),
+    outline = Color(0xFF73777F),
+    outlineVariant = Color(0xFFC3C7D0),
+)
 
 val Blue = Color(0xFF2A3647)
 val BlueSoft = Color(0xFF364559)
@@ -160,8 +224,34 @@ object NightWatch {
 
 @Composable
 fun VwTheme(dark: Boolean, content: @Composable () -> Unit) {
+    val md3 = com.headunit.launcher.AppLook.md3
+    val rich = com.headunit.launcher.AppLook.rich
+    if (md3) {
+        val scheme = if (dark) Md3DarkExpressive else Md3LightExpressive
+        val baseVw = if (dark) DarkVw else LightVw
+        val v = baseVw.copy(
+            dark = dark,
+            bg = scheme.background,
+            surface = scheme.surfaceContainer,
+            surface2 = scheme.surfaceContainerHigh,
+            text = scheme.onSurface,
+            sub = scheme.onSurfaceVariant,
+            accent = scheme.primary,
+            line = scheme.outlineVariant,
+            panel = scheme.surfaceContainerLow,
+            tile = scheme.surfaceContainerHighest,
+            onBg = scheme.onBackground,
+            onBgSub = scheme.onSurfaceVariant,
+            rich = false,
+            md3 = true,
+        )
+        CompositionLocalProvider(LocalVw provides v, LocalMd3Expressive provides true) {
+            MaterialTheme(colorScheme = scheme, shapes = ExpressiveShapes, content = content)
+        }
+        return
+    }
     // (read here, so every screen under this one is redrawn when the App theme setting changes)
-    var v = (if (dark) DarkVw else LightVw).copy(rich = com.headunit.launcher.AppLook.rich)
+    var v = (if (dark) DarkVw else LightVw).copy(rich = rich)
     // text that sits directly on the background always takes whichever of white or near-black reads best
     run {
         fun cr(a: Color, b: Color): Float {
@@ -176,7 +266,7 @@ fun VwTheme(dark: Boolean, content: @Composable () -> Unit) {
     }
     val scheme = if (dark) darkColorScheme(primary = v.accent, background = v.bg, surface = v.surface, onSurface = v.text, onBackground = v.text)
     else lightColorScheme(primary = v.accent, background = v.bg, surface = v.surface, onSurface = v.text, onBackground = v.text)
-    CompositionLocalProvider(LocalVw provides v) { MaterialTheme(colorScheme = scheme, content = content) }
+    CompositionLocalProvider(LocalVw provides v, LocalMd3Expressive provides false) { MaterialTheme(colorScheme = scheme, content = content) }
 }
 
 val NavBlue = Color(0xFF4DA3FF)

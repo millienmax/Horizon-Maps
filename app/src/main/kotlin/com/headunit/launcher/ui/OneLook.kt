@@ -73,7 +73,9 @@ internal fun LookAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
                         onClick: () -> Unit) {
     val c = LocalVw.current
     val fg = if (fill != null) androidx.compose.ui.graphics.Color.White else c.text
-    Column(modifier.height(Look.ACT_H).clip(Look.TileShape).background(fill ?: c.tile).pressClick(onClick),
+    val shape = if (c.md3) RoundedCornerShape(20.dp) else Look.TileShape
+    val bg = fill ?: if (c.md3) c.surface2 else c.tile
+    Column(modifier.height(Look.ACT_H).clip(shape).background(bg).pressClick(onClick),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, tint = if (fill != null) fg else tint, modifier = Modifier.size(24.dp))
         Text(label, color = fg, fontSize = Look.T_MIN, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -86,7 +88,9 @@ internal fun LookAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 internal fun LookRoundButton(onClick: () -> Unit, desc: String = L.t("Close"), carTag: String? = null, car: Boolean = false,
                              content: @Composable () -> Unit = { Icon(Icons.Rounded.Close, desc, tint = LocalVw.current.text, modifier = Modifier.size(22.dp)) }) {
     val c = LocalVw.current
-    Box(Modifier.size(Look.HEAD_BTN).clip(btnShape(c.rich, Look.HEAD_BTN)).background(c.tile).pressClick(onClick)
+    val shape = if (c.md3) RoundedCornerShape(16.dp) else btnShape(c.rich, Look.HEAD_BTN)
+    val bg = if (c.md3) c.surface2 else c.tile
+    Box(Modifier.size(Look.HEAD_BTN).clip(shape).background(bg).pressClick(onClick)
         .then(if (car && carTag != null) Modifier.carTap(carTag, onClick) else Modifier), contentAlignment = Alignment.Center) { content() }
 }
 
@@ -135,10 +139,13 @@ internal fun LookDialogTitle(title: String, icon: androidx.compose.ui.graphics.v
 @Composable
 internal fun LookPrimaryButton(text: String, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
     val c = LocalVw.current
-    val bg = if (danger) androidx.compose.ui.graphics.Color(0xFFD93025) else c.accent
-    Box(Modifier.fillMaxWidth().height(52.dp).clip(pillShape(c.rich, 52.dp)).background(if (enabled) bg else bg.copy(alpha = 0.35f))
+    val cs = androidx.compose.material3.MaterialTheme.colorScheme
+    val bg = if (danger) androidx.compose.ui.graphics.Color(0xFFD93025) else if (c.md3) cs.primary else c.accent
+    val fg = if (danger) androidx.compose.ui.graphics.Color.White else if (c.md3) cs.onPrimary else androidx.compose.ui.graphics.Color.White
+    val shape = if (c.md3) CircleShape else pillShape(c.rich, 52.dp)
+    Box(Modifier.fillMaxWidth().height(52.dp).clip(shape).background(if (enabled) bg else bg.copy(alpha = 0.35f))
         .then(if (enabled) Modifier.pressClick(onClick) else Modifier), contentAlignment = Alignment.Center) {
-        Text(text, color = androidx.compose.ui.graphics.Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(text, color = fg, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 16.dp))
     }
 }

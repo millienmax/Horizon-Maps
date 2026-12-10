@@ -56,11 +56,25 @@ import kotlin.math.roundToInt
 internal fun SGroup(title: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val c = LocalVw.current
     Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-        if (title != null) Text(title.uppercase(), color = c.sub, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 8.dp, bottom = 6.dp))
+        if (title != null) Text(
+            title.uppercase(),
+            color = if (c.md3) c.accent else c.sub,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
+        )
         // the same card look as the map screen: soft surface with a hairline edge
         // (the Horizon theme: a soft shadow, as the cards on the map have)
-        Column(Modifier.fillMaxWidth().then(if (c.rich) Modifier.shadow(5.dp, Look.CardShape) else Modifier).clip(Look.CardShape).background(c.panel)
-            .padding(horizontal = 18.dp, vertical = 6.dp).animateContentSize(), content = content)
+        val shape = if (c.md3) RoundedCornerShape(24.dp) else Look.CardShape
+        val cardMod = Modifier.fillMaxWidth()
+            .then(if (c.rich) Modifier.shadow(5.dp, shape) else Modifier)
+            .clip(shape)
+            .background(c.panel)
+            .then(if (c.md3) Modifier.border(1.dp, c.line.copy(alpha = 0.45f), shape) else Modifier)
+            .padding(horizontal = 18.dp, vertical = 6.dp)
+            .animateContentSize()
+        Column(cardMod, content = content)
         if (footer != null) Text(footer, color = c.sub, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp))
     }
 }
@@ -160,13 +174,18 @@ internal fun SToggle(prefs: Prefs, title: String, key: String, def: Boolean, sub
 @Composable
 internal fun Segmented(options: List<Pair<String, String>>, value: String, onPick: (String) -> Unit) {
     val c = LocalVw.current
-    Row(Modifier.clip(pillShape(c.rich, 40.dp)).background(c.tile).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(3.dp)) {
+    val cs = androidx.compose.material3.MaterialTheme.colorScheme
+    val trackShape = if (c.md3) androidx.compose.foundation.shape.CircleShape else pillShape(c.rich, 40.dp)
+    val itemShape = if (c.md3) androidx.compose.foundation.shape.CircleShape else pillShape(c.rich, 34.dp)
+    Row(Modifier.clip(trackShape).background(if (c.md3) c.surface2 else c.tile).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(3.dp)) {
         for ((k, label) in options) {
             val sel = k == value
-            val bg by androidx.compose.animation.animateColorAsState(if (sel) c.accent else c.accent.copy(alpha = 0f), androidx.compose.animation.core.tween(180), label = "seg")
-            val fg by androidx.compose.animation.animateColorAsState(if (sel) (if (c.accent.luminance() > 0.6f) Color(0xFF10131C) else Color.White) else c.text, androidx.compose.animation.core.tween(180), label = "segT")
+            val targetBg = if (!sel) Color.Transparent else if (c.md3) cs.primaryContainer else c.accent
+            val targetFg = if (!sel) c.text else if (c.md3) cs.onPrimaryContainer else (if (c.accent.luminance() > 0.6f) Color(0xFF10131C) else Color.White)
+            val bg by androidx.compose.animation.animateColorAsState(targetBg, androidx.compose.animation.core.tween(180), label = "seg")
+            val fg by androidx.compose.animation.animateColorAsState(targetFg, androidx.compose.animation.core.tween(180), label = "segT")
             Box(
-                Modifier.clip(pillShape(c.rich, 34.dp)).background(bg).clickable { onPick(k) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.clip(itemShape).background(bg).clickable { onPick(k) }.padding(horizontal = 14.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(label, color = fg, fontSize = 14.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
@@ -228,9 +247,22 @@ internal fun SSlider(title: String, value: Float, range: ClosedFloatingPointRang
 @Composable
 internal fun SButton(text: String, primary: Boolean = false, danger: Boolean = false, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
     val c = LocalVw.current
-    val bg = if (danger) Bad.copy(alpha = 0.16f) else if (primary) c.accent else c.tile
-    val fg = if (danger) Bad else if (primary) (if (c.accent.luminance() > 0.6f) Color(0xFF10131C) else Color.White) else c.text
-    Box(Modifier.clip(pillShape(c.rich, 38.dp)).background(bg)
+    val cs = androidx.compose.material3.MaterialTheme.colorScheme
+    val bg = when {
+        danger -> Bad.copy(alpha = 0.16f)
+        primary && c.md3 -> cs.primary
+        primary -> c.accent
+        c.md3 -> c.surface2
+        else -> c.tile
+    }
+    val fg = when {
+        danger -> Bad
+        primary && c.md3 -> cs.onPrimary
+        primary -> if (c.accent.luminance() > 0.6f) Color(0xFF10131C) else Color.White
+        else -> c.text
+    }
+    val shape = if (c.md3) androidx.compose.foundation.shape.CircleShape else pillShape(c.rich, 38.dp)
+    Box(Modifier.clip(shape).background(bg)
         .pressClick(onClick).padding(horizontal = 16.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
         if (icon == null) Text(text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         else androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
@@ -244,19 +276,22 @@ internal fun SButton(text: String, primary: Boolean = false, danger: Boolean = f
 @Composable
 internal fun SField(value: String, onChange: (String) -> Unit, placeholder: String = "", password: Boolean = false, number: Boolean = false, width: Dp = 360.dp, fill: Boolean = false) {
     val c = LocalVw.current
+    val shape = RoundedCornerShape(16.dp)
     TextField(
         value = value, onValueChange = onChange, singleLine = true,
         placeholder = { Text(placeholder, color = c.sub) },
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = c.tile, unfocusedContainerColor = c.tile,
+            focusedContainerColor = if (c.md3) c.surface2 else c.tile,
+            unfocusedContainerColor = if (c.md3) c.surface2 else c.tile,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
             focusedTextColor = c.text, unfocusedTextColor = c.text, cursorColor = c.accent,
         ),
         // [fill]: as wide as there is room for, up to [width] (so it fits a portrait screen too)
-        modifier = if (fill) Modifier.widthIn(max = width).fillMaxWidth() else Modifier.width(width),
+        modifier = (if (fill) Modifier.widthIn(max = width).fillMaxWidth() else Modifier.width(width))
+            .then(if (c.md3) Modifier.border(1.dp, c.line.copy(alpha = 0.6f), shape) else Modifier),
     )
 }
 

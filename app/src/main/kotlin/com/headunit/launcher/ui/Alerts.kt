@@ -253,7 +253,8 @@ fun AlertBanner(a: AlertInfo, modifier: Modifier = Modifier, compact: Boolean = 
     val col = alertColor(a.kind)
     val prog = remember(a) { Animatable(1f) }
     LaunchedEffect(a) { prog.animateTo(0f, tween(a.ms.toInt().coerceAtLeast(500), easing = LinearEasing)) }
-    val shape = RoundedCornerShape(if (compact) 18.dp else 24.dp)
+    val c = LocalVw.current
+    val shape = RoundedCornerShape(if (compact) 18.dp else if (c.md3) 28.dp else 24.dp)
     Column(
         modifier.widthIn(max = if (compact) 330.dp else 420.dp).width(IntrinsicSize.Max).shadow(if (compact) 8.dp else 14.dp, shape).clip(shape)
             .background(Color(0xF2121922)).border(if (compact) 1.dp else 1.5.dp, col.copy(alpha = 0.7f), shape),

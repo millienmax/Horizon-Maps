@@ -28,6 +28,9 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -554,10 +557,34 @@ fun rememberPulse(active: Boolean, ms: Int, from: Float = 0f, to: Float = 1f): a
     )
 }
 
-/** Themed on/off switch: accent track when on, quiet outline when off. */
+/** Themed on/off switch: accent track when on, quiet outline when off (MD3 Expressive checkmark switch when MD3 is active). */
 @Composable
 fun Switch(checked: Boolean, onChange: (Boolean) -> Unit) {
     val c = LocalVw.current
+    if (c.md3) {
+        val cs = androidx.compose.material3.MaterialTheme.colorScheme
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            thumbContent = {
+                androidx.compose.material3.Icon(
+                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
+                    contentDescription = null,
+                    modifier = Modifier.size(androidx.compose.material3.SwitchDefaults.IconSize),
+                    tint = if (checked) cs.onPrimaryContainer else cs.surfaceContainerHighest,
+                )
+            },
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = cs.onPrimary,
+                checkedTrackColor = cs.primary,
+                checkedBorderColor = cs.primary,
+                uncheckedThumbColor = cs.outline,
+                uncheckedTrackColor = cs.surfaceContainerHighest,
+                uncheckedBorderColor = cs.outline,
+            ),
+        )
+        return
+    }
     androidx.compose.material3.Switch(
         checked = checked, onCheckedChange = onChange,
         colors = androidx.compose.material3.SwitchDefaults.colors(

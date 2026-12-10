@@ -591,6 +591,7 @@ internal object PreferenceKeys {
 internal object AppLook {
     @Volatile var prefs: Prefs? = null
     val rich: Boolean get() = prefs?.s(PreferenceKeys.APP_STYLE, "classic") == "horizon"
+    val md3: Boolean get() = prefs?.s(PreferenceKeys.APP_STYLE, "classic") == "md3"
 }
 
 class Prefs(ctx: Context) {
