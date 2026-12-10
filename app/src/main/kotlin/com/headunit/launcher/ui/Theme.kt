@@ -24,6 +24,8 @@ data class Vw(
     val mapTint: Color = Color.Transparent,
     /** Settings › Screen › App theme › Horizon: flat cards and rounded-square buttons, after Mapbox's navigation demo (see [richVw] and [btnShape]). */
     val rich: Boolean = false,
+    /** True when Material You system dynamic colours are active. */
+    val dynamic: Boolean = false,
 )
 
 val DarkVw = Vw(true, Color(0xFF08090B), Color(0xFF232326), Color(0xFF303034), Color(0xFFF4F5F7), Color(0xFF9A9AA3), Color(0xFF3FA9F5), Color(0xFF3C3C41), Color(0xFF2A2A2D), Color(0xFF151517))
@@ -159,11 +161,42 @@ object NightWatch {
 }
 
 @Composable
-fun VwTheme(dark: Boolean, content: @Composable () -> Unit) {
+fun VwTheme(dark: Boolean, useDynamic: Boolean = false, content: @Composable () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val supportsDynamic = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val dynamicScheme = if (supportsDynamic && useDynamic) {
+        try {
+            if (dark) androidx.compose.material3.dynamicDarkColorScheme(ctx)
+            else androidx.compose.material3.dynamicLightColorScheme(ctx)
+        } catch (_: Throwable) {
+            null
+        }
+    } else null
+
+    val rich = com.headunit.launcher.AppLook.rich
     // (read here, so every screen under this one is redrawn when the App theme setting changes)
-    var v = (if (dark) DarkVw else LightVw).copy(rich = com.headunit.launcher.AppLook.rich)
-    // text that sits directly on the background always takes whichever of white or near-black reads best
-    run {
+    var v = if (dynamicScheme != null) {
+        (if (dark) DarkVw else LightVw).copy(
+            dark = dark,
+            bg = dynamicScheme.background,
+            surface = dynamicScheme.surfaceContainer,
+            surface2 = dynamicScheme.surfaceContainerHigh,
+            text = dynamicScheme.onSurface,
+            sub = dynamicScheme.onSurfaceVariant,
+            accent = dynamicScheme.primary,
+            line = dynamicScheme.outlineVariant,
+            panel = dynamicScheme.surfaceContainerLow,
+            tile = dynamicScheme.surfaceContainerHighest,
+            onBg = dynamicScheme.onBackground,
+            onBgSub = dynamicScheme.onSurfaceVariant,
+            rich = rich,
+            dynamic = true,
+        )
+    } else {
+        (if (dark) DarkVw else LightVw).copy(rich = rich)
+    }
+    if (dynamicScheme == null) {
+        // text that sits directly on the background always takes whichever of white or near-black reads best
         fun cr(a: Color, b: Color): Float {
             val la = a.luminance() + 0.05f; val lb = b.luminance() + 0.05f
             return kotlin.math.max(la, lb) / kotlin.math.min(la, lb)
@@ -174,7 +207,7 @@ fun VwTheme(dark: Boolean, content: @Composable () -> Unit) {
         if (cr(sub, v.bg) < 4.5f) sub = on
         v = v.copy(onBg = on, onBgSub = sub)
     }
-    val scheme = if (dark) darkColorScheme(primary = v.accent, background = v.bg, surface = v.surface, onSurface = v.text, onBackground = v.text)
+    val scheme = dynamicScheme ?: if (dark) darkColorScheme(primary = v.accent, background = v.bg, surface = v.surface, onSurface = v.text, onBackground = v.text)
     else lightColorScheme(primary = v.accent, background = v.bg, surface = v.surface, onSurface = v.text, onBackground = v.text)
     CompositionLocalProvider(LocalVw provides v) { MaterialTheme(colorScheme = scheme, content = content) }
 }

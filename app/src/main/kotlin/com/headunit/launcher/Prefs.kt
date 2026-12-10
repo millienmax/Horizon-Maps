@@ -51,6 +51,7 @@ internal object PreferenceKeys {
     /** Spoken turns on a walk or ride (on by default). */
     const val WALK_VOICE = "walkvoice"
     const val FUEL_TYPE = "fueltype"
+    const val DYNAMIC_COLOR = "dynamic_color"
     const val PACK_REGION = "packregion"
     const val ETA_NUMBER = "etanum"
     const val ETA_NAME = "etaname"

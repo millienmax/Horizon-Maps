@@ -396,6 +396,14 @@ private fun MapStyleSection(prefs: Prefs, engine: NavEngine) {
             SFieldItem(L.t("Night starts at"), prefs.s(PreferenceKeys.NIGHT_FROM, "19:00"), L.t("24-hour clock, for example 19:30"), placeholder = "19:00") { prefs.put(PreferenceKeys.NIGHT_FROM, it.trim()) }
             SFieldItem(L.t("Day starts at"), prefs.s(PreferenceKeys.DAY_FROM, "07:00"), L.t("24-hour clock, for example 06:45"), placeholder = "07:00") { prefs.put(PreferenceKeys.DAY_FROM, it.trim()) }
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            SChoice(
+                L.t("App colours"),
+                listOf("horizon" to L.t("Horizon"), "system" to L.t("System")),
+                if (prefs.b(PreferenceKeys.DYNAMIC_COLOR, false)) "system" else "horizon",
+                L.t("Horizon uses the app's own colours; System adapts cards, buttons and accents to your Android wallpaper (Material You)"),
+            ) { prefs.put(PreferenceKeys.DYNAMIC_COLOR, it == "system") }
+        }
     }
     val mapboxMap = prefs.mapSource() == "mapbox"
     SGroup(L.t("Colours and lettering")) {

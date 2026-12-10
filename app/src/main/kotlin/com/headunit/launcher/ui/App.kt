@@ -387,7 +387,8 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
         androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * scale, baseDensity.fontScale * mainTextScale),
     ) {
         // (the cards follow the map's own light too: in the dim dusk and dawn light before sunset they stayed white on a dark map)
-        VwTheme(dark || engine.mapLooksDark) {
+        val useDynamic = prefs.b(PreferenceKeys.DYNAMIC_COLOR, false)
+        VwTheme(dark || engine.mapLooksDark, useDynamic = useDynamic) {
             val c = LocalVw.current
             var settings by rememberSaveable { mutableStateOf(false) }
             // a destination shared from another app brings the map back

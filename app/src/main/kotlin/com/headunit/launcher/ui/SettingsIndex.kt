@@ -17,6 +17,7 @@ private val allSettingsIndex = listOf(
     SettingRef("Day and night", "", "Day and night", 0),
     SettingRef("Night starts at", "", "Day and night", 0),
     SettingRef("Day starts at", "", "Day and night", 0),
+    SettingRef("App colours", "Use Horizon's palette or your device's Material You system colours", "Day and night", 0),
     SettingRef("Night looks like dusk", "The softer evening light at night instead of fully dark", "Day and night", 0),
     SettingRef("Night brightness", "How bright the night map is", "Light", 1),
     SettingRef("Moonlight at night", "A low blue moonlight with long shadows at night", "Light", 1),

@@ -25,16 +25,21 @@ val GmGreenDeep = Color(0xFF0C5C52)
 /** True while the Modern map colours are selected. */
 val NavEngine.immersive: Boolean get() = prefs.s(PreferenceKeys.MAP_THEME, "immersive") == "immersive"
 
-/** Surface of floating pills and chips: near-black at night, white by day. */
+/** Surface of floating pills and chips: near-black at night, white by day (or Material You surface when System colours are active). */
 @Composable
-fun immSurface(): Color = LocalVw.current.let { if (it.dark) (if (it.rich) Color(0xFF1D1E23) else Color(0xFF1C2030)) else Color(0xFFFFFFFF) }
+fun immSurface(): Color = LocalVw.current.let {
+    if (it.dynamic) it.surface
+    else if (it.dark) (if (it.rich) Color(0xFF1D1E23) else Color(0xFF1C2030))
+    else Color(0xFFFFFFFF)
+}
 
 /**
  * The palette shared by the map screen and the settings: soft charcoal-blue at night, clean white by day,
- * with a Google-like blue accent.
+ * with a Google-like blue accent (or the active Material You system palette when System colours are selected).
  */
 fun navVw(c: Vw): Vw =
-    if (c.rich) richVw(c)
+    if (c.dynamic) c
+    else if (c.rich) richVw(c)
     else if (c.dark) c.copy(
         bg = Color(0xFF10131C), panel = Color(0xFF181C29),
         surface = Color(0xFF1C2030), surface2 = Color(0xFF262B3F), tile = Color(0xFF272C42),
@@ -52,7 +57,10 @@ fun navVw(c: Vw): Vw =
  * Real blur is too slow for a head unit, so this is a tinted see-through look; text keeps full contrast.
  */
 fun glassVw(c: Vw): Vw =
-    if (c.rich) {
+    if (c.dynamic) {
+        if (c.dark) c.copy(surface = c.surface.copy(alpha = 0.75f), tile = c.tile.copy(alpha = 0.65f), line = Color(0x33FFFFFF))
+        else c.copy(surface = c.surface.copy(alpha = 0.82f), tile = c.tile.copy(alpha = 0.72f), line = Color(0x26000000))
+    } else if (c.rich) {
         if (c.dark) c.copy(surface = Color(0xC71D1E23), tile = Color(0x992A2C33), line = Color(0x33FFFFFF))
         else c.copy(surface = Color(0xD9FFFFFF), tile = Color(0xB3F0F1F4), line = Color(0x1F141A26))
     }
