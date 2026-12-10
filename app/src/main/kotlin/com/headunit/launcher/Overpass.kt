@@ -410,20 +410,25 @@ object Overpass {
     /** Big background searches (along the route) go one at a time, so they don't crowd out the quick ones or get the app refused. */
     private val bgGate = java.util.concurrent.Semaphore(1, true)
 
-    /** Traffic lights and speed cameras within [radius] metres of the line through [pts], in one request. Throws on failure. */
-    fun routeFeatures(pts: List<LL>, radius: Int): Pair<List<LL>, List<LL>> {
+    /** Traffic lights, speed cameras, and stop signs within [radius] metres of the line through [pts], in one request. Throws on failure. */
+    fun routeFeatures(pts: List<LL>, radius: Int): Triple<List<LL>, List<LL>, List<LL>> {
         val line = pts.joinToString(",") { String.format(java.util.Locale.US, "%.6f,%.6f", it.lat, it.lon) }
-        val q = "[out:json][timeout:25];(node(around:$radius,$line)[\"highway\"=\"traffic_signals\"];node(around:$radius,$line)[\"highway\"=\"speed_camera\"];);out 3000;"
+        val q = "[out:json][timeout:25];(node(around:$radius,$line)[\"highway\"=\"traffic_signals\"];node(around:$radius,$line)[\"highway\"=\"speed_camera\"];node(around:$radius,$line)[\"highway\"=\"stop\"];);out 3000;"
         bgGate.acquire()
         val els = try { run(q, 12000, 35000) } finally { bgGate.release() }
-        val sig = ArrayList<LL>(); val cam = ArrayList<LL>()
+        val sig = ArrayList<LL>(); val cam = ArrayList<LL>(); val stops = ArrayList<LL>()
         for (i in 0 until els.length()) {
             val e = els.getJSONObject(i)
             if (!e.has("lat") || !e.has("lon")) continue
             val p = LL(e.getDouble("lat"), e.getDouble("lon"))
-            if (e.optJSONObject("tags")?.optString("highway") == "speed_camera") { cam += p; noteDir(p, e.optJSONObject("tags")) } else sig += p
+            val hw = e.optJSONObject("tags")?.optString("highway")
+            when (hw) {
+                "speed_camera" -> { cam += p; noteDir(p, e.optJSONObject("tags")) }
+                "stop" -> stops += p
+                else -> sig += p
+            }
         }
-        return sig to cam
+        return Triple(sig, cam, stops)
     }
 
     /** Speed cameras within [radius] m of [p]; null when the lookup failed (so the ones already shown are kept, not wiped). */

@@ -178,18 +178,17 @@ private fun SettingsBody(prefs: Prefs, engine: NavEngine, onClose: () -> Unit) {
                 .padding(if (isDualPane) 12.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
+            // MD3 Expressive Header (Medium flexible)
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     Modifier
                         .size(44.dp)
-                        .clip(CircleShape)
-                        .background(c.tile)
+                        .clip(ExpressiveShapes.medium)
+                        .background(c.panel)
                         .clickable(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                             indication = androidx.compose.material3.ripple(),
@@ -199,14 +198,14 @@ private fun SettingsBody(prefs: Prefs, engine: NavEngine, onClose: () -> Unit) {
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, L.t("Back to the map"), tint = c.text, modifier = Modifier.size(22.dp))
                 }
-                Text(
-                    L.t("Settings"),
-                    color = c.text,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 14.dp)
-                )
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                L.t("Settings"),
+                color = c.text,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
 
             // Search bar: MD3 Expressive Outlined Squircle
             val searchShape = RoundedCornerShape(16.dp)
@@ -406,52 +405,84 @@ private fun SettingsBody(prefs: Prefs, engine: NavEngine, onClose: () -> Unit) {
                 val pinPreview = isDualPane || androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 600
 
                 Column(Modifier.fillMaxSize()) {
-                    // Pinned Top App Bar
-                    Row(
+                    // MD3 Expressive Medium Flexible App Bar
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isDualPane) 4.dp else 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(
+                                start = if (isDualPane) 8.dp else 16.dp,
+                                end = if (isDualPane) 8.dp else 16.dp,
+                                top = 10.dp,
+                                bottom = 8.dp
+                            )
                     ) {
-                        if (!isDualPane) {
+                        // Top row: Back button on left (in single-pane), Section icon badge on right
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isDualPane) {
+                                Box(
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(ExpressiveShapes.medium)
+                                        .background(c.panel)
+                                        .clickable(
+                                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                            indication = androidx.compose.material3.ripple(),
+                                            onClick = { showList = true }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = L.t("All settings"),
+                                        tint = c.text,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.width(44.dp))
+                            }
+
+                            // Section icon badge in expressive rounded squircle container
                             Box(
                                 Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(c.tile)
-                                    .clickable(
-                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                        indication = androidx.compose.material3.ripple(),
-                                        onClick = { showList = true }
-                                    ),
+                                    .size(44.dp)
+                                    .clip(ExpressiveShapes.medium)
+                                    .background(sections[activeCat].tint.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Rounded.ArrowBack,
-                                    L.t("All settings"),
-                                    tint = c.text,
+                                    sections[activeCat].icon,
+                                    contentDescription = null,
+                                    tint = sections[activeCat].tint,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-                            Spacer(Modifier.width(14.dp))
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                sections[activeCat].title,
-                                color = c.text,
-                                fontSize = if (isDualPane) 22.sp else 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                sections[activeCat].sub,
-                                color = c.sub,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Large expressive title & subtitle below
+                        Text(
+                            text = sections[activeCat].title,
+                            color = c.text,
+                            fontSize = if (isDualPane) 24.sp else 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = sections[activeCat].sub,
+                            color = c.sub,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     // Pinned live preview if supported and tall screen

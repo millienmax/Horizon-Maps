@@ -1033,33 +1033,50 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         listOf(-1.0, 1.0).map { side -> val at = Furniture.offset(p, b + 90.0 * side, 5.0); Feature.fromGeometry(Point.fromLngLat(at.lon, at.lat)) }
     }
 
-    /** Stop signs on the route (from OpenStreetMap), drawn as small red octagon badges standing at the junction. */
-    private var stopSigns: List<LL> = emptyList()
+    /** Stop signs on the route (from Mapbox intersections + OpenStreetMap), drawn as crisp upright red octagon badges. */
+    @Volatile private var stopSigns: List<LL> = emptyList()
     private fun stopFeats(): List<Feature> = stopSigns.map { Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat)) }
     fun setStopSigns(list: List<LL>) {
-        main0.post {
-            stopSigns = list
-            try { src("dl-stops")?.featureCollection(FeatureCollection.fromFeatures(stopFeats())) } catch (e: Throwable) { }
-        }
+        stopSigns = list
+        pushStops()
     }
 
-    /** A stop sign: a red octagon with a white rim and STOP across it (drawn at 2x, shown at half). */
+    /** A stop sign: crisp upright red octagon with white post/rim and bold STOP lettering (drawn at 3x, shown at ~1/3). */
     private fun stopBitmap(): Bitmap {
-        val s = 72
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val s = 3f
+        val w = (30 * s).toInt()
+        val h = (38 * s).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
+        c.scale(s, s)
+        val cx = 15f
+        val cy = 14f
         fun octagon(r: Float): Path = Path().apply {
             for (i in 0 until 8) {
                 val a = Math.toRadians(22.5 + 45.0 * i)
-                val x = s / 2f + r * Math.cos(a).toFloat(); val y = s / 2f + r * Math.sin(a).toFloat()
+                val x = cx + r * Math.cos(a).toFloat()
+                val y = cy + r * Math.sin(a).toFloat()
                 if (i == 0) moveTo(x, y) else lineTo(x, y)
             }
             close()
         }
-        c.drawPath(octagon(35f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
-        c.drawPath(octagon(30f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFC8102E.toInt() })
-        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 18f; typeface = android.graphics.Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER }
-        c.drawText("STOP", s / 2f, s / 2f - (tp.descent() + tp.ascent()) / 2f, tp)
+        // soft shadow
+        c.drawRoundRect(RectF(cx - 2.4f, cy + 8f, cx + 2.4f, 36.5f), 2f, 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40000000 })
+        c.save(); c.translate(0f, 1.8f)
+        c.drawPath(octagon(13f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40000000 })
+        c.restore()
+        // post stem + white rim
+        c.drawRoundRect(RectF(cx - 2.1f, cy + 7f, cx + 2.1f, 35.5f), 1.8f, 1.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+        c.drawRoundRect(RectF(cx - 1.2f, cy + 7.5f, cx + 1.2f, 34.5f), 1.2f, 1.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5F6368.toInt() })
+        c.drawPath(octagon(13f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+        c.drawPath(octagon(10.8f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD32F2F.toInt() })
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textSize = 6.3f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        c.drawText("STOP", cx, cy - (tp.descent() + tp.ascent()) / 2f, tp)
         return bmp
     }
 
@@ -1773,8 +1790,19 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
     private val sigLock = Any()
     /** Speed cameras found along the route by the same search (the engine turns them into alerts and map badges). */
     private val camAll = LinkedHashMap<Long, LL>()
+    private val stopAll = LinkedHashMap<Long, LL>()
+    @Volatile private var routeSignalPts: List<LL> = emptyList()
+    @Volatile private var routeStopPts: List<LL> = emptyList()
+    @Volatile private var corridorStopPts: List<LL> = emptyList()
+    var stopsOn = true
+        private set
     /** Gets every speed camera found along routes so far, each time more arrive. */
     var onRouteCameras: ((List<LL>) -> Unit)? = null
+
+    fun stopsEnabled(on: Boolean) {
+        stopsOn = on
+        pushStops()
+    }
 
     /** One line for the settings page: how many lights are known and whether the last fetch worked. */
     fun signalInfo(): String {
@@ -1859,21 +1887,21 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         signalModels = empty(); signalKept = emptyList()
         if (r.size < 2) return empty()
         if (cellsFor !== r) rebuildCells(r)
-        // only lights that stand on the route's own road (within ~10 m of the line), and at each junction only the first one you reach:
-        // a junction usually has a light on every arm, but only the one on your approach matters
-        val near = signalPts.filter { onRoute(it) }
-        if (near.isEmpty()) return empty()
+        val candidates = ArrayList<Pair<LL, Double>>(routeSignalPts.size + signalPts.size)
+        for (p in routeSignalPts) candidates += p to 20.0
+        for (p in signalPts) if (onRoute(p)) candidates += p to 15.0
+        if (candidates.isEmpty()) return empty()
         val cum = DoubleArray(r.size)
         for (i in 1 until r.size) cum[i] = cum[i - 1] + Geo.dist(r[i - 1], r[i])
-        val placed = ArrayList<Pair<Double, LL>>()
+        val placed = ArrayList<Triple<Double, LL, Double>>()
         val segs = HashSet<Int>()
         signalHeading.clear()
-        for (p in near) {
+        for ((p, maxD) in candidates) {
             segs.clear()
             val k = cellKey(p.lat, p.lon)
             for (dy in -1..1) for (dx in -1..1) routeCells[k + dy * 1000003L + dx]?.let { segs.addAll(it) }
             val kx = Math.cos(Math.toRadians(p.lat)) * 111320.0; val ky = 110574.0
-            var bd = 10.0; var bo = -1.0; var bi = -1
+            var bd = maxD; var bo = -1.0; var bi = -1; var bt = 0.0
             for (i in segs) {
                 val ax = (r[i].lon - p.lon) * kx; val ay = (r[i].lat - p.lat) * ky
                 val bx = (r[i + 1].lon - p.lon) * kx; val by = (r[i + 1].lat - p.lat) * ky
@@ -1881,28 +1909,93 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                 val l2 = dx * dx + dy * dy
                 val t = if (l2 > 0) (-(ax * dx + ay * dy) / l2).coerceIn(0.0, 1.0) else 0.0
                 val d = Math.hypot(ax + dx * t, ay + dy * t)
-                if (d < bd) { bd = d; bo = cum[i] + (cum[i + 1] - cum[i]) * t; bi = i }
+                if (d < bd) { bd = d; bo = cum[i] + (cum[i + 1] - cum[i]) * t; bi = i; bt = t }
             }
-            if (bo >= 0) { placed += bo to p; signalHeading[p] = Geo.bearing(r[bi], r[bi + 1]) }
+            if (bo >= 0 && bi >= 0) {
+                val proj = LL(r[bi].lat + (r[bi + 1].lat - r[bi].lat) * bt, r[bi].lon + (r[bi + 1].lon - r[bi].lon) * bt)
+                val hd = Geo.bearing(r[bi], r[bi + 1])
+                placed += Triple(bo, proj, hd)
+            }
         }
         placed.sortBy { it.first }
         val keep = ArrayList<Feature>()
         val keepPts = ArrayList<LL>()
         val models = ArrayList<Feature>()
         var lastOff = -1e9
-        for ((off, p) in placed) {
-            if (off - lastOff < 70.0) { lastOff = off; continue }   // same junction: you have already passed its first light
+        for ((off, proj, hd) in placed) {
+            if (off - lastOff < 55.0) continue   // same junction: skip duplicate arms without advancing lastOff
             lastOff = off
-            keep += Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat))
-            keepPts += p
+            keep += Feature.fromGeometry(Point.fromLngLat(proj.lon, proj.lat))
+            keepPts += proj
+            signalHeading[proj] = hd
             // the 3D light: at the left kerb, facing you as you come up to it
-            val hd = signalHeading[p]
-            if (hd != null && models.size < 400) { val at = Furniture.offset(p, hd - 90.0, 4.5); models += Furniture.point(at.lat, at.lon, hd) }
+            if (models.size < 400) { val at = Furniture.offset(proj, hd - 90.0, 4.5); models += Furniture.point(at.lat, at.lon, hd) }
             if (keep.size >= 3000) break
         }
         signalModels = FeatureCollection.fromFeatures(models)
         signalKept = keepPts
         return FeatureCollection.fromFeatures(keep)
+    }
+
+    private fun stopFeatures(): FeatureCollection {
+        val r = main
+        if (!stopsOn || r.size < 2) return empty()
+        if (cellsFor !== r) rebuildCells(r)
+        val candidates = ArrayList<Pair<LL, Double>>(routeStopPts.size + stopSigns.size + corridorStopPts.size)
+        for (p in routeStopPts) candidates += p to 20.0
+        for (p in stopSigns) candidates += p to 10.0
+        for (p in corridorStopPts) if (onRoute(p)) candidates += p to 6.5
+        if (candidates.isEmpty()) return empty()
+        val cum = DoubleArray(r.size)
+        for (i in 1 until r.size) cum[i] = cum[i - 1] + Geo.dist(r[i - 1], r[i])
+        val placed = ArrayList<Pair<Double, LL>>()
+        val segs = HashSet<Int>()
+        for ((p, maxD) in candidates) {
+            segs.clear()
+            val k = cellKey(p.lat, p.lon)
+            for (dy in -1..1) for (dx in -1..1) routeCells[k + dy * 1000003L + dx]?.let { segs.addAll(it) }
+            val kx = Math.cos(Math.toRadians(p.lat)) * 111320.0; val ky = 110574.0
+            var bd = maxD; var bo = -1.0; var bi = -1; var bt = 0.0
+            for (i in segs) {
+                val ax = (r[i].lon - p.lon) * kx; val ay = (r[i].lat - p.lat) * ky
+                val bx = (r[i + 1].lon - p.lon) * kx; val by = (r[i + 1].lat - p.lat) * ky
+                val dx = bx - ax; val dy = by - ay
+                val l2 = dx * dx + dy * dy
+                val t = if (l2 > 0) (-(ax * dx + ay * dy) / l2).coerceIn(0.0, 1.0) else 0.0
+                val d = Math.hypot(ax + dx * t, ay + dy * t)
+                if (d < bd) { bd = d; bo = cum[i] + (cum[i + 1] - cum[i]) * t; bi = i; bt = t }
+            }
+            if (bo >= 0 && bi >= 0) {
+                val proj = LL(r[bi].lat + (r[bi + 1].lat - r[bi].lat) * bt, r[bi].lon + (r[bi + 1].lon - r[bi].lon) * bt)
+                placed += bo to proj
+            }
+        }
+        placed.sortBy { it.first }
+        val sigs = signalKept
+        val keep = ArrayList<Feature>()
+        var lastOff = -1e9
+        for ((off, proj) in placed) {
+            if (off - lastOff < 45.0) continue
+            if (sigs.any { Geo.dist(it, proj) < 25.0 }) continue
+            lastOff = off
+            keep += Feature.fromGeometry(Point.fromLngLat(proj.lon, proj.lat))
+            if (keep.size >= 1000) break
+        }
+        return FeatureCollection.fromFeatures(keep)
+    }
+
+    private fun pushStops() {
+        if (destroyed) return
+        val on = stopsOn
+        try {
+            signalExec.execute {
+                val fc = try { if (on) stopFeatures() else empty() } catch (e: Throwable) { empty() }
+                main0.post {
+                    if (destroyed) return@post
+                    try { src("dl-stops")?.featureCollection(fc) } catch (e: Throwable) { }
+                }
+            }
+        } catch (e: Throwable) { }
     }
 
     /** How many lights the last update put on the map (for the settings page and the performance meter, without working it out again). */
@@ -1994,6 +2087,7 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                     for (i in 0 until ch.size - 1) cellsAlong(ch[i], ch[i + 1], cells)
                     var found: List<LL>? = null
                     var foundCams: List<LL> = emptyList()
+                    var foundStops: List<LL> = emptyList()
                     var camsMissed = false
                     // a downloaded area covering this stretch: its traffic lights and cameras, straight from the files
                     val area = OfflineRouter.areaFor(ctx, ch.first(), ch.last()) ?: OfflineRouter.areaFor(ctx, ch[ch.size / 2])
@@ -2016,6 +2110,7 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                             val online = Overpass.routeFeatures(ch, 30)
                             found = packLights ?: online.first
                             foundCams = packCams ?: online.second
+                            foundStops = online.third
                             break
                         } catch (e: Throwable) {
                             signalErr = (e.message ?: e.javaClass.simpleName).take(80)
@@ -2034,13 +2129,23 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                         for (dy in -1..1) for (dx in -1..1) if (cells.contains(k + dy * 1000003L + dx)) hit = true
                         hit
                     }
+                    val keepStops = foundStops.filter { p ->
+                        val k = cellKey(p.lat, p.lon)
+                        var hit = false
+                        for (dy in -1..1) for (dx in -1..1) if (cells.contains(k + dy * 1000003L + dx)) hit = true
+                        hit
+                    }
                     val snap: List<LL>
                     val camSnap: List<LL>
+                    val stopSnap: List<LL>
                     synchronized(sigLock) {
                         for (p in keep) sigAll[Math.round(p.lat * 1e6) * 1000003L + Math.round(p.lon * 1e6)] = p
                         for (p in foundCams) camAll[Math.round(p.lat * 1e6) * 1000003L + Math.round(p.lon * 1e6)] = p
+                        for (p in keepStops) stopAll[Math.round(p.lat * 1e6) * 1000003L + Math.round(p.lon * 1e6)] = p
                         while (camAll.size > 5000) camAll.remove(camAll.keys.first())
+                        while (stopAll.size > 5000) stopAll.remove(stopAll.keys.first())
                         camSnap = ArrayList(camAll.values)
+                        stopSnap = ArrayList(stopAll.values)
                         while (sigAll.size > 20000) sigAll.remove(sigAll.keys.first())
                         // (when the cameras couldn't be fetched, the stretch is searched again next time)
                         if (!camsMissed) sigCovered.addAll(cells)
@@ -2050,7 +2155,7 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                     if (token != signalToken) return@Thread
                     if (!anyFailed) signalErr = ""
                     main0.post {
-                        if (token == signalToken) { signalPts = snap; pushSignals() }
+                        if (token == signalToken) { signalPts = snap; corridorStopPts = stopSnap; pushSignals(); pushStops() }
                         try { onRouteCameras?.invoke(camSnap) } catch (e: Throwable) { }
                     }
                 }
@@ -2196,18 +2301,16 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
             // (sized to about 9 m across the road: the picture is 200 px wide, shown at the screen's density)
             .iconSize(run { val d = mapView.resources.displayMetrics.density.toDouble(); zoomed(2.0, 16 to 0.06 * d, 20 to 0.96 * d) })
             .iconOpacity(0.92).iconEmissiveStrength(0.8).minZoom(16.0))
-        // stop signs on the route: a small badge that stands up at the junction (from zoom 14)
-        addImg(st, "dl-stop", stopBitmap())
-        addS(st, GeoJsonSource.Builder("dl-stops").featureCollection(FeatureCollection.fromFeatures(stopFeats())).build())
-        addL(st, SymbolLayer("dl-stop", "dl-stops").inSlot(TOP).iconImage("dl-stop").iconAllowOverlap(true).iconIgnorePlacement(true)
-            .iconAnchor(IconAnchor.BOTTOM).iconPitchAlignment(IconPitchAlignment.VIEWPORT)
-            .iconSize(zoomed(1.5, 14 to 0.35, 17 to 0.55, 20 to 0.8)).iconEmissiveStrength(1.0).minZoom(14.0))
         addL(st, SymbolLayer("dl-beacon", "dl-beacons").inSlot(TOP).iconImage("dl-beacon").iconAllowOverlap(true).iconIgnorePlacement(true)
             .iconAnchor(IconAnchor.BOTTOM).iconPitchAlignment(IconPitchAlignment.VIEWPORT)
             .iconSize(zoomed(1.6, 16 to 0.32, 20 to 0.9)).iconEmissiveStrength(1.0).minZoom(16.0))
-        addL(st, ln("dl-alts-line", "dl-alts").lineColor(prefs.s(PreferenceKeys.ALT_ROUTE_COLOUR, "#C4D9E6")).lineWidth(if (im) 8.0 else 7.0).lineOpacity(0.92))
-        // other ways to go while driving: grey, under the route
-        addL(st, ln("dl-live-alts-line", "dl-live-alts").lineColor(prefs.s(PreferenceKeys.ALT_ROUTE_COLOUR, "#C4D9E6")).lineWidth(routeW(0.75f)).lineOpacity(0.92))
+        val altCol = prefs.s(PreferenceKeys.ALT_ROUTE_COLOUR, "#C4D9E6")
+        val altCaseCol = altCasingHex(altCol, !nightStyle)
+        addL(st, ln("dl-alts-casing", "dl-alts").lineColor(altCaseCol).lineWidth(if (im) 11.0 else 9.5).lineOpacity(0.95))
+        addL(st, ln("dl-alts-line", "dl-alts").lineColor(altCol).lineWidth(if (im) 8.0 else 7.0).lineOpacity(0.96))
+        // other ways to go while driving: cased so pale colours stay visible on day maps, under the route
+        addL(st, ln("dl-live-alts-casing", "dl-live-alts").lineColor(altCaseCol).lineWidth(routeW(1.12f)).lineOpacity(0.95))
+        addL(st, ln("dl-live-alts-line", "dl-live-alts").lineColor(altCol).lineWidth(routeW(0.78f)).lineOpacity(0.96))
         // route ribbon: a soft shadow just below the line, so it looks lifted off the road (Full 3D, Settings > Route ribbon)
         if (ribbonOn && !lite) addL(st, ln("dl-route-shadow", "dl-route").lineColor("#000000").lineOpacity(if (dayLook) 0.22 else 0.35)
             .lineWidth(routeW(if (im) 1.2f else 1.1f)).lineBlur(5.0).lineTranslate(listOf(0.0, 5.0))
@@ -2270,20 +2373,21 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         addL(st, FillLayer("dl-lane-fill", "dl-lane-bands").inSlot(MID)
             .fillColor(Expression.switchCase(isOn, col(onCol), col(offCol)))
             .fillOpacity(Expression.product(Expression.toNumber(Expression.get("a")), Expression.switchCase(isOn, lit(0.95), lit(0.9))))
-            .fillEmissiveStrength(1.0).minZoom(15.5))
+            .fillEmissiveStrength(1.0).minZoom(14.5))
         val lineCol = "#FFFFFF"
         addL(st, LineLayer("dl-lane-edge", "dl-lane-divs").inSlot(MID).filter(Expression.eq(Expression.get("s"), lit(1)))
             .lineColor(lineCol).lineOpacity(0.95).lineEmissiveStrength(1.0)
-            .lineWidth(zoomed(2.0, 15 to 0.25, 20 to 3.5)).minZoom(15.5))
+            .lineWidth(zoomed(2.0, 14 to 0.25, 20 to 3.5)).minZoom(14.5))
         addL(st, LineLayer("dl-lane-div", "dl-lane-divs").inSlot(MID).filter(Expression.eq(Expression.get("s"), lit(0)))
             .lineColor(lineCol).lineOpacity(0.9).lineEmissiveStrength(1.0).lineDasharray(listOf(3.0, 4.0))
-            .lineWidth(zoomed(2.0, 15 to 0.2, 20 to 2.8)).minZoom(15.5))
+            .lineWidth(zoomed(2.0, 14 to 0.2, 20 to 2.8)).minZoom(14.5))
         for ((id, on) in listOf("dl-lanes-off" to 0, "dl-lanes-on" to 1)) {
             val l = SymbolLayer(id, "dl-lanes").inSlot(MID).filter(Expression.eq(Expression.get("on"), lit(on)))
                 .iconImage(Expression.get("img")).iconRotate(Expression.get("rot"))
                 .iconRotationAlignment(IconRotationAlignment.MAP).iconPitchAlignment(IconPitchAlignment.MAP)
                 .iconAllowOverlap(true).iconIgnorePlacement(true).iconEmissiveStrength(1.0)
-                .iconSize(zoomed(2.0, 15 to 0.1, 20 to 2.6))
+                .iconSize(zoomed(1.65, 14 to 0.26, 16 to 0.46, 18 to 0.82, 20 to 1.45))
+                .minZoom(14.5)
             addL(st, l)
             if (on == 1) lanesOnLayer = l
         }
@@ -2302,6 +2406,13 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
             .iconPitchAlignment(IconPitchAlignment.VIEWPORT).iconEmissiveStrength(1.0)
             .iconSize(zoomed(1.0, 8 to 0.28, 13 to 0.34, 15 to 0.38, 17 to 0.5, 19 to 0.64, 21 to 0.76))
             .iconAnchor(IconAnchor.BOTTOM))
+        // stop signs on the route (drawn in TOP slot above the route line & lane strips)
+        addImg(st, "dl-stop", stopBitmap())
+        addS(st, GeoJsonSource.Builder("dl-stops").featureCollection(FeatureCollection.fromFeatures(stopFeats())).build())
+        addL(st, SymbolLayer("dl-stop", "dl-stops").inSlot(TOP).iconImage("dl-stop").iconAllowOverlap(true).iconIgnorePlacement(true)
+            .iconAnchor(IconAnchor.BOTTOM).iconPitchAlignment(IconPitchAlignment.VIEWPORT)
+            .iconSize(zoomed(1.0, 12 to 0.30, 14 to 0.38, 16 to 0.48, 18 to 0.60, 20 to 0.74))
+            .iconEmissiveStrength(1.0).minZoom(12.5))
         // speed cameras, roadworks and closures on the route
         for ((kind, nm) in hazardNames.withIndex()) addImg(st, nm, hazardBitmap(kind))
         // every speed camera around you, route or not: a small camera badge on the road (the route's own ones sit on top, bigger)
@@ -2644,7 +2755,7 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
 
     private fun pushAll() {
         pushLive(); pushRadar(); pushTurn()
-        pushRoute(); pushDest(); pushFlags(); pushMe(); pushHazards(); pushCams(); pushSignals()
+        pushRoute(); pushDest(); pushFlags(); pushMe(); pushHazards(); pushCams(); pushSignals(); pushStops()
     }
 
     private var cams: List<LL> = emptyList()
@@ -3003,26 +3114,44 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
     private var lanePulse: android.animation.ValueAnimator? = null
 
     private fun laneBitmap(dir: String, on: Boolean): Bitmap {
-        val bmp = Bitmap.createBitmap(64, 80, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(96, 120, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val ang = when (dir) {
-            "SLIGHT_LEFT" -> -45f; "LEFT" -> -90f; "SHARP_LEFT" -> -135f; "LEFT_U_TURN" -> -180f
-            "SLIGHT_RIGHT" -> 45f; "RIGHT" -> 90f; "SHARP_RIGHT" -> 135f; "RIGHT_U_TURN" -> 180f
+            "SLIGHT_LEFT" -> -42f; "LEFT" -> -90f; "SHARP_LEFT" -> -132f; "LEFT_U_TURN" -> -180f
+            "SLIGHT_RIGHT" -> 42f; "RIGHT" -> 90f; "SHARP_RIGHT" -> 132f; "RIGHT_U_TURN" -> 180f
             else -> 0f
         }
         fun draw(p: Paint) {
-            c.drawLine(32f, 74f, 32f, 44f, p)
-            c.save(); c.rotate(ang, 32f, 44f)
-            c.drawLine(32f, 44f, 32f, 18f, p)
-            c.drawLine(32f, 18f, 22f, 28f, p)
-            c.drawLine(32f, 18f, 42f, 28f, p)
-            c.restore()
+            if (dir == "LEFT_U_TURN" || dir == "RIGHT_U_TURN") {
+                val side = if (dir == "LEFT_U_TURN") -1f else 1f
+                val path = Path().apply {
+                    moveTo(48f - side * 12f, 108f)
+                    lineTo(48f - side * 12f, 52f)
+                    quadTo(48f - side * 12f, 28f, 48f, 28f)
+                    quadTo(48f + side * 12f, 28f, 48f + side * 12f, 52f)
+                    lineTo(48f + side * 12f, 76f)
+                }
+                c.drawPath(path, p)
+                c.drawLine(48f + side * 12f, 76f, 48f + side * 2f, 64f, p)
+                c.drawLine(48f + side * 12f, 76f, 48f + side * 22f, 64f, p)
+            } else {
+                c.drawLine(48f, 108f, 48f, 64f, p)
+                c.save(); c.rotate(ang, 48f, 64f)
+                c.drawLine(48f, 64f, 48f, 22f, p)
+                c.drawLine(48f, 22f, 33f, 38f, p)
+                c.drawLine(48f, 22f, 63f, 38f, p)
+                c.restore()
+            }
         }
-        val out = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeWidth = 12f; color = if (on) 0x66000000 else 0x99000000.toInt() }
+        val out = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            strokeWidth = 17f; color = if (on) 0x70000000 else 0xA0000000.toInt()
+        }
         draw(out)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeWidth = 8f
-            color = if (on) 0xFFFFFFFF.toInt() else 0xDDFFFFFF.toInt()
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            strokeWidth = 11f
+            color = if (on) 0xFFFFFFFF.toInt() else 0xE6FFFFFF.toInt()
         }
         draw(fill)
         return bmp
@@ -3085,8 +3214,10 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
     }
 
     // ---- data from the engine ----
-    fun setRoute(mainPts: List<LL>, altPts: List<List<LL>>, sev: IntArray? = null) {
-        main = mainPts; alts = altPts; mainSev = sev; mainOff = 0; pushRoute(); pushSignals()
+    fun setRoute(mainPts: List<LL>, altPts: List<List<LL>>, sev: IntArray? = null, routeSignals: List<LL> = emptyList(), routeStops: List<LL> = emptyList()) {
+        main = mainPts; alts = altPts; mainSev = sev; mainOff = 0
+        routeSignalPts = routeSignals; routeStopPts = routeStops
+        pushRoute(); pushSignals(); pushStops()
         if (mainPts.isEmpty()) { setAvgZones(emptyList(), emptyList()); setTunnels(emptyList()); setCrossings(emptyList()); setStopSigns(emptyList()) }
         if (mainPts.size >= 2) loadSignalsAlong(mainPts) else { sigRoute = null; signalToken++; signalBusy = false; signalStage = "no route" }
         val on = mainPts.isNotEmpty()
@@ -3108,38 +3239,64 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
      */
     private fun bubbleBitmap(diff: Int, traffic: Int = 0): Bitmap {
         val d = mapView.resources.displayMetrics.density * 2f
-        val top = if (diff < 0) "${-diff} min faster" else if (diff > 0) "$diff min slower" else "Same time"
-        val sub = when (traffic) { -1 -> "Less traffic"; 1 -> "More traffic"; else -> "Similar traffic" }
-        // day: a light card with dark writing, like the rest of the day look; night: the dark card. A faster way is green in both
+        val top = if (diff < 0) L.t("{0} min faster", -diff) else if (diff > 0) L.t("{0} min slower", diff) else L.t("Same time")
+        val sub = when (traffic) { -1 -> L.t("Less traffic"); 1 -> L.t("More traffic"); else -> L.t("Similar traffic") }
         val day = !nightStyle
         val green = diff < 0
         val lightCard = day && !green
-        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (lightCard) 0xFF14171C.toInt() else android.graphics.Color.WHITE; textSize = 16f * d; typeface = android.graphics.Typeface.DEFAULT_BOLD }
-        val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (lightCard) 0xFF59616D.toInt() else 0xE6FFFFFF.toInt(); textSize = 12.5f * d }
-        val tw = maxOf(tp.measureText(top), sp.measureText(sub))
-        val w = (tw + 26f * d).toInt(); val bh = 50f * d; val tail = 9f * d
-        val b = Bitmap.createBitmap(w + (6 * d).toInt(), (bh + tail + 6 * d).toInt(), Bitmap.Config.ARGB_8888)
-        val c = Canvas(b)
-        val ox = 3f * d; val oy = 3f * d
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (green) 0xFF1E9E5A.toInt() else if (day) 0xFFF7F8FB.toInt() else 0xFF2B3142.toInt() }
-        val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (lightCard) 0x40141A24 else 0xE6FFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = (if (lightCard) 1.4f else 2.2f) * d }
-        val path = Path().apply {
-            addRoundRect(RectF(ox, oy, ox + w, oy + bh), 14f * d, 14f * d, Path.Direction.CW)
-            moveTo(ox + w / 2f - tail, oy + bh - 1); lineTo(ox + w / 2f, oy + bh + tail); lineTo(ox + w / 2f + tail, oy + bh - 1); close()
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (green) android.graphics.Color.WHITE else if (lightCard) 0xFF181C20.toInt() else 0xFFE1E2E8.toInt()
+            textSize = 15.5f * d
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
-        // a soft shadow just under it
-        c.save(); c.translate(0f, 1.5f * d)
-        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (day) 0x30000000 else 0x40000000 })
+        val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (green) 0xF0FFFFFF.toInt() else if (lightCard) 0xFF43474E.toInt() else 0xFFC3C7D0.toInt()
+            textSize = 12f * d
+        }
+        val dotR = 3.5f * d
+        val dotGap = 5.5f * d
+        val tw = maxOf(tp.measureText(top), sp.measureText(sub) + dotR * 2 + dotGap)
+        val w = (tw + 32f * d).toInt()
+        val bh = 54f * d
+        val tailW = 9f * d
+        val tailH = 8f * d
+        val ox = 5f * d
+        val oy = 4f * d
+        val b = Bitmap.createBitmap(w + (10f * d).toInt(), (bh + tailH + 10f * d).toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (green) (if (day) 0xFF15804A.toInt() else 0xFF1B8A52.toInt()) else if (day) 0xFFFFFFFF.toInt() else 0xFF222730.toInt()
+        }
+        val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (green) 0x55FFFFFF else if (lightCard) 0x2E181C20 else 0x459ECAFF
+            style = Paint.Style.STROKE
+            strokeWidth = (if (lightCard) 1.5f else 1.6f) * d
+        }
+        val corner = 18f * d
+        val path = Path().apply {
+            addRoundRect(RectF(ox, oy, ox + w, oy + bh), corner, corner, Path.Direction.CW)
+            moveTo(ox + w / 2f - tailW, oy + bh - 1f)
+            lineTo(ox + w / 2f, oy + bh + tailH)
+            lineTo(ox + w / 2f + tailW, oy + bh - 1f)
+            close()
+        }
+        c.save()
+        c.translate(0f, 2f * d)
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (day) 0x33000000 else 0x55000000
+            maskFilter = android.graphics.BlurMaskFilter(3.5f * d, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        })
         c.restore()
-        c.drawPath(path, fill); c.drawPath(path, edge)
-        c.drawText(top, ox + (w - tp.measureText(top)) / 2f, oy + 22f * d, tp)
-        // the traffic line, with a little coloured dot: green less, amber similar, red more
-        val dotCol = if (lightCard) when (traffic) { -1 -> 0xFF1E9E5A.toInt(); 1 -> 0xFFE0453A.toInt(); else -> 0xFFE09A00.toInt() }
+        c.drawPath(path, fill)
+        c.drawPath(path, edge)
+        c.drawText(top, ox + (w - tp.measureText(top)) / 2f, oy + 23f * d, tp)
+        val dotCol = if (green) 0xFF8CF5B5.toInt()
+            else if (lightCard) when (traffic) { -1 -> 0xFF188038.toInt(); 1 -> 0xFFD93025.toInt(); else -> 0xFFD68400.toInt() }
             else when (traffic) { -1 -> 0xFF5BE38F.toInt(); 1 -> 0xFFFF6B5E.toInt(); else -> 0xFFFFC94D.toInt() }
-        val sw = sp.measureText(sub); val dotR = 3.6f * d
-        val sx = ox + (w - (sw + dotR * 2 + 5f * d)) / 2f
-        c.drawCircle(sx + dotR, oy + 38f * d, dotR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotCol })
-        c.drawText(sub, sx + dotR * 2 + 5f * d, oy + 42.5f * d, sp)
+        val sw = sp.measureText(sub)
+        val sx = ox + (w - (sw + dotR * 2 + dotGap)) / 2f
+        c.drawCircle(sx + dotR, oy + 39f * d, dotR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotCol })
+        c.drawText(sub, sx + dotR * 2 + dotGap, oy + 43f * d, sp)
         return b
     }
 
@@ -3173,11 +3330,16 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         val dp = mapView.resources.displayMetrics.density
         // the card sits above its point, about 190 x 65 dp: keep the whole card on screen, clear of the round buttons down the side
         val halfW = 100f * dp; val cardH = 68f * dp; val btn = 84f * dp
-        // first choice: the clear part of the map (not under the cards down the side or the top bar); else anywhere on screen
+        val portrait = h > w
+        // first choice: the clear part of the map (not under the cards down the side/bottom or the top bar); else anywhere on screen
         val side = w * 0.40f
-        val strict = floatArrayOf(
+        val strict = if (portrait) floatArrayOf(
+            halfW + 16f * dp, h * 0.20f + cardH,
+            w - halfW - 16f * dp, h * 0.60f
+        ) else floatArrayOf(
             if (cardsMirrored) btn + halfW else side + halfW, h * 0.14f + cardH,
-            if (cardsMirrored) w - side - halfW else w - btn - halfW, h * 0.84f)
+            if (cardsMirrored) w - side - halfW else w - btn - halfW, h * 0.84f
+        )
         val loose = floatArrayOf(halfW + 12f * dp, cardH + 12f * dp, w - halfW - 12f * dp, h - 24f * dp)
         val spots = liveLines.map { line ->
             if (line.size < 2) return@map null
@@ -3229,7 +3391,7 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
                 val p = if (i < cardSpots.size) (cardSpots[i] ?: return@forEachIndexed) else p0
                 val diff = liveDiffs.getOrElse(i) { 0 }
                 val tr = liveTraffic.getOrElse(i) { 0 }
-                val nm = "dl-bub-$diff-$tr-${if (nightStyle) "n" else "d"}"
+                val nm = "dl-bub-$diff-$tr-${if (nightStyle) "n" else "d"}-${L.locale.language}"
                 if (bubImgs.add(nm)) addImg(st, nm, bubbleBitmap(diff, tr))
                 fb += Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).also { it.addNumberProperty("i", i); it.addStringProperty("img", nm) }
                 shown += i to p
@@ -3255,7 +3417,8 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
             if (st.styleSourceExists("dl-radar")) st.removeStyleSource("dl-radar")
             val u = radarUrl ?: return
             addS(st, RasterSource.Builder("dl-radar").tiles(listOf(u)).tileSize(256).minzoom(0).maxzoom(7).build())
-            addL(st, RasterLayer("dl-radar", "dl-radar").inSlot(MID).rasterOpacity(0.55).rasterFadeDuration(0.0).rasterEmissiveStrength(1.0), "dl-alts-line")
+            val before = if (st.styleLayerExists("dl-alts-casing")) "dl-alts-casing" else "dl-alts-line"
+            addL(st, RasterLayer("dl-radar", "dl-radar").inSlot(MID).rasterOpacity(0.55).rasterFadeDuration(0.0).rasterEmissiveStrength(1.0), before)
         } catch (e: Exception) { }
     }
 
@@ -3542,8 +3705,12 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         } catch (e: Throwable) { }
     }
 
-    /** Sprites are drawn at 2.4x; this brings them to the same on-screen size the flat arrow had (the car a little longer). */
-    private fun spriteSize(): Float = arrowScale * 1.22f * (if (locatorStyle == "car") 0.28f else 0.31f)
+    /** Sprites are drawn at 2.4x; this brings them to the same on-screen size the flat arrow had (scaled down in zoomed-out overviews). */
+    private fun spriteSize(): Float {
+        val zoom = try { mbMap.cameraState.zoom } catch (e: Throwable) { 16.0 }
+        val overviewScale = if (zoom >= 15.2) 1f else ((zoom - 8.5) / 6.7).coerceIn(0.42, 1.0).toFloat()
+        return arrowScale * 1.22f * (if (locatorStyle == "car") 0.28f else 0.31f) * overviewScale
+    }
 
     private fun shade(hex: String, f: Float): Int {
         val c = try { android.graphics.Color.parseColor(hex) } catch (e: Exception) { -1 }
@@ -3958,9 +4125,10 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         fun gone(x: android.view.View) { if (x.visibility != android.view.View.GONE) x.visibility = android.view.View.GONE }
         if (p == null || style == null) { gone(v); gone(roadView); return }
         val pt = try { mbMap.pixelForCoordinate(Point.fromLngLat(p.lon, p.lat)).let { android.graphics.PointF(it.x.toFloat(), it.y.toFloat()) } } catch (e: Throwable) { return }
-        // the road name: drawn at 2x and shown at half, its top a little below the locator (lower when the view is flatter)
+        val zoom = try { mbMap.cameraState.zoom } catch (e: Throwable) { 16.0 }
+        // the road name: drawn at 2x and shown at half, its top a little below the locator (hidden when zoomed out to overview)
         val rb = (roadView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-        if (roadName.isBlank() || rb == null || roadNameHidden) gone(roadView) else {
+        if (roadName.isBlank() || rb == null || roadNameHidden || zoom < 15.0) gone(roadView) else {
             // (times the road name size from Settings > Display)
             val rw = (rb.width / 2 * roadNameScale).toInt(); val rh = (rb.height / 2 * roadNameScale).toInt()
             val rlp = roadView.layoutParams
@@ -4161,13 +4329,36 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
         placeLocator()
     }
 
+    private fun altCasingHex(hex: String, day: Boolean): String {
+        val col = try { android.graphics.Color.parseColor(hex) } catch (e: Exception) { 0xFFC4D9E6.toInt() }
+        val r = android.graphics.Color.red(col)
+        val g = android.graphics.Color.green(col)
+        val b = android.graphics.Color.blue(col)
+        val lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if (!day && lum < 95.0) {
+            val cr = (r + (154 - r) * 0.65f).toInt().coerceIn(0, 255)
+            val cg = (g + (184 - g) * 0.65f).toInt().coerceIn(0, 255)
+            val cb = (b + (232 - b) * 0.65f).toInt().coerceIn(0, 255)
+            return String.format(java.util.Locale.US, "#%02X%02X%02X", cr, cg, cb)
+        }
+        val f = if (day) 0.44f else 0.38f
+        val cr = (r * f * 0.90f).toInt().coerceIn(0, 255)
+        val cg = (g * f * 0.95f).toInt().coerceIn(0, 255)
+        val cb = (b * f * 1.08f).toInt().coerceIn(0, 255)
+        return String.format(java.util.Locale.US, "#%02X%02X%02X", cr, cg, cb)
+    }
+
     /** Recolours the other-route lines straight away when the colour is changed in Settings (the style itself is only built once). */
     fun setAltColour(hex: String) {
         val c = try { android.graphics.Color.parseColor(hex); hex } catch (e: Exception) { return }
+        val casing = altCasingHex(c, !nightStyle)
         main0.post {
             val st = style ?: return@post
             for (id in listOf("dl-alts-line", "dl-live-alts-line")) try {
                 if (st.styleLayerExists(id)) st.setStyleLayerProperty(id, "line-color", Value.valueOf(c))
+            } catch (e: Throwable) { }
+            for (id in listOf("dl-alts-casing", "dl-live-alts-casing")) try {
+                if (st.styleLayerExists(id)) st.setStyleLayerProperty(id, "line-color", Value.valueOf(casing))
             } catch (e: Throwable) { }
         }
     }
@@ -4775,6 +4966,13 @@ class MapBinding(private val ctx: Context, fast: Boolean = false, res: Float = 1
     /** [panel]: the bottom of the screen is covered by the route preview panel (false: only the turn card and trip card are in the way). */
     fun fit(points: List<LL>, panel: Boolean = true) =
         fitFrac(points, 0.07, if (panel) 0.10 else 0.16, 0.07, if (panel) 0.60 else 0.20)
+
+    /** Fits [points] cleanly between the top turn card and the docked alternate-routes sheet. */
+    fun fitAlternatives(points: List<LL>) {
+        val portrait = mapView.height > mapView.width
+        if (portrait) fitFrac(points, 0.10, 0.20, 0.14, 0.40)
+        else fitFrac(points, if (cardsMirrored) 0.11 else 0.36, 0.12, if (cardsMirrored) 0.36 else 0.11, 0.14)
+    }
 
     /** Fits [points] into the map with these parts of it (fractions of its width and height) kept clear on each side. */
     fun fitFrac(points: List<LL>, plF: Double, ptF: Double, prF: Double, pbF: Double) {

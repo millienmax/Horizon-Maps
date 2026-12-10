@@ -131,7 +131,11 @@ import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -294,6 +298,7 @@ private fun MapScreen(engine: NavEngine, onSettings: () -> Unit) {
     // text shared from another app goes into the search box
     LaunchedEffect(engine.externalQuery) { engine.externalQuery?.let { q = it; engine.externalQuery = null; searchFocused = true } }
     BackHandler(enabled = sheet || soundSheet) { sheet = false; soundSheet = false }
+    BackHandler(enabled = engine.altListOpen && !sheet && !soundSheet) { engine.closeAlternatives() }
     BackHandler(enabled = searchActive && !sheet && !soundSheet) { dismissSearch() }
     val simple by remember { derivedStateOf { engine.driving && engine.prefs.b(PreferenceKeys.DRIVESIMPLE, true) } }
 
@@ -630,20 +635,19 @@ private fun MapScreen(engine: NavEngine, onSettings: () -> Unit) {
             Box(Modifier.align(Alignment.BottomCenter).zIndex(8f).padding(bottom = 16.dp)) { HereCardView(engine, h) }
         }
 
-        // ---- the routes box, folded out beside the buttons by Other routes (as in Google Maps): your route and the other ways, with
-        // the time, arrival, distance, the road each goes by and the traffic; tap one to switch
-        if (!previewing && engine.altListOpen && engine.route != null) {
-            val besideRail = with(dens) { buttonsWPx.toDp() } + 26.dp
-            // (on a narrow, portrait screen there's no room beside the buttons: it sits in the middle instead)
-            Box(if (narrow) Modifier.align(Alignment.Center) else Modifier.align(side(Alignment.TopEnd)).sides(end = besideRail, top = 16.dp)) { RoutesBox(engine) }
-        }
-
         // ---- speed limit and speedometer: bottom right, or bottom left when mirrored for left-hand drive (the cards are on the
         // right then; keeping the speed on the right too put it under the turn card on shorter screens)
         val besideButtons = with(dens) { buttonsWPx.toDp() } + 26.dp
         // (Card positions: on the other side if chosen, and lifted above the trip card when they share a corner)
         val speedShareTrip = !narrow && tripPx > 0 && tripAt == speedAt
         val showBottomRoadPill = !routing && !previewing && engine.here == null && engine.arrival == null && !engine.deadReckoning && engine.roadNow.isNotBlank() && engine.prefs.b(PreferenceKeys.CRUISE, true)
+        val showRecenter = !previewing && (!engine.following || kotlin.math.abs(engine.zoomOffset) > 0.01) && engine.arrival == null
+        val speedOnRight = if (speedOnCardSide) speedAt == "right" else (!mir && speedPos == "bottom")
+        val speedEndPad by animateDpAsState(
+            targetValue = if (speedOnRight && showRecenter) (16.dp + 56.dp + 10.dp) else 16.dp,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            label = "speedEndPad"
+        )
         val speedBottomPad by animateDpAsState(
             targetValue = when {
                 speedShareTrip -> tripH + 8.dp
@@ -654,13 +658,13 @@ private fun MapScreen(engine: NavEngine, onSettings: () -> Unit) {
             animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
             label = "speedBottomPad"
         )
-        if (!previewing && !searchActive && engine.here == null && engine.arrival == null) Box(
+        if (!previewing && !searchActive && !engine.altListOpen && engine.here == null && engine.arrival == null) Box(
             when {
                 speedOnCardSide -> Modifier.align(if (speedAt == "left") Alignment.BottomStart else Alignment.BottomEnd)
-                    .padding(start = 16.dp, end = 16.dp, bottom = speedBottomPad)
+                    .padding(start = 16.dp, end = speedEndPad, bottom = speedBottomPad)
                 speedPos == "top" -> Modifier.align(side(Alignment.TopEnd)).sides(end = besideButtons, top = 16.dp)
                 speedPos == "middle" -> Modifier.align(side(Alignment.CenterEnd)).sides(end = besideButtons)
-                else -> Modifier.align(side(Alignment.BottomEnd)).sides(end = 16.dp, bottom = speedBottomPad)
+                else -> Modifier.align(side(Alignment.BottomEnd)).sides(end = speedEndPad, bottom = speedBottomPad)
             }
                 .onGloballyPositioned { val t = it.boundsInParent().top.toInt(); if (it.size.height > 0 && t != speedTopPx) speedTopPx = t }
         ) {
@@ -670,38 +674,79 @@ private fun MapScreen(engine: NavEngine, onSettings: () -> Unit) {
             CompositionLocalProvider(LocalDensity provides Density(baseSpeedDensity.density * speedSize, baseSpeedDensity.fontScale)) { ImmSpeed(engine) }
         }
 
-        // ---- bottom left: hazards and the trip card (not while the "all locations" / add-a-stop panel is open: it's in the same
-        // corner and the panel lets the map show through, so the trip card's figures showed through it)
+        // ---- bottom left: hazards and the trip card, or docked Other routes sheet (not while the "all locations" / add-a-stop panel is open)
         if (!previewing && !searchActive && engine.arrival == null && engine.chain == null && !engine.chainBusy) {
             val tripBaseDensity = LocalDensity.current
             val tripCardScale = engine.prefs.i(PreferenceKeys.MAIN_CARD_SIZE, 100).coerceIn(70, 150) / 100f
             val tripAlign = when (tripAt) { "centre" -> Alignment.BottomCenter; "right" -> Alignment.BottomEnd; "left" -> Alignment.BottomStart; else -> side(Alignment.BottomStart) }
-            Box(Modifier.align(tripAlign).then(if (narrow) Modifier.fillMaxWidth() else Modifier).onSizeChanged { tripPx = it.height }
+            Box(Modifier.align(if (narrow) Alignment.BottomCenter else tripAlign).then(if (narrow) Modifier.fillMaxWidth() else Modifier).onSizeChanged { tripPx = it.height }
                 .onGloballyPositioned { report(1, it.boundsInParent()) }) {
                 CompositionLocalProvider(LocalDensity provides Density(tripBaseDensity.density * tripCardScale, tripBaseDensity.fontScale)) {
-                    TripArea(
-                        engine,
-                        shareEta,
-                        narrow,
-                        voice,
-                        alignEnd = if (narrow || tripAt.isEmpty()) mir else tripAt == "right",
-                        centred = tripAt == "centre",
-                        onSoundSheet = { soundSheet = !soundSheet; if (soundSheet) sheet = false }
-                    )
+                    AnimatedContent(
+                        targetState = engine.altListOpen && engine.route != null,
+                        transitionSpec = {
+                            (slideInVertically(
+                                initialOffsetY = { it / 3 },
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                            ) + fadeIn(tween(180))) togetherWith
+                                (slideOutVertically(targetOffsetY = { it / 3 }, animationSpec = tween(150)) + fadeOut(tween(130)))
+                        },
+                        label = "bottomTripOrRoutes"
+                    ) { showAlts ->
+                        if (showAlts) {
+                            RoutesBox(
+                                engine = engine,
+                                narrow = narrow,
+                                alignEnd = if (narrow || tripAt.isEmpty()) mir else tripAt == "right",
+                                centred = tripAt == "centre"
+                            )
+                        } else {
+                            TripArea(
+                                engine,
+                                shareEta,
+                                narrow,
+                                voice,
+                                alignEnd = if (narrow || tripAt.isEmpty()) mir else tripAt == "right",
+                                centred = tripAt == "centre",
+                                onSoundSheet = { soundSheet = !soundSheet; if (soundSheet) sheet = false }
+                            )
+                        }
+                    }
                 }
             }
         }
         else androidx.compose.runtime.SideEffect { if (tripPx != 0) tripPx = 0; engine.setPanel(1, 0f, 0f, 0f, 0f) }
 
-        // ---- bottom centre: re-centre once you have panned away, or zoomed in / out with the buttons (it puts the zoom back to automatic)
+        // ---- bottom right: re-centre once you have panned away, or zoomed in / out with the buttons (it puts the zoom back to automatic)
         AnimatedVisibility(
-            !previewing && (!engine.following || kotlin.math.abs(engine.zoomOffset) > 0.01) && engine.arrival == null, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (narrow && tripPx > 0) tripH + 10.dp else 18.dp),
-            enter = fadeIn(tween(200)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.85f), exit = fadeOut(tween(150)) + androidx.compose.animation.scaleOut(tween(150), targetScale = 0.9f),
+            showRecenter,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = speedBottomPad),
+            enter = fadeIn(tween(200)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.85f),
+            exit = fadeOut(tween(150)) + androidx.compose.animation.scaleOut(tween(150), targetScale = 0.9f),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                ImmPill(L.t("Re-centre"), { engine.recenter(byUser = true) }, Icons.Rounded.MyLocation, filled = true)
                 // zoomed with + and - while following you, with no route: keep this as your normal zoom
-                if (!routing && engine.following && kotlin.math.abs(engine.zoomOffset) > 0.01) ImmPill(L.t("Make this my default"), { engine.saveZoomAsDefault() }, Icons.Rounded.ZoomIn)
+                if (!routing && engine.following && kotlin.math.abs(engine.zoomOffset) > 0.01) {
+                    ExtendedFloatingActionButton(
+                        onClick = { engine.saveZoomAsDefault() },
+                        shape = ExpressiveShapes.medium,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp, pressedElevation = 6.dp),
+                        icon = { Icon(Icons.Rounded.ZoomIn, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                        text = { Text(L.t("Make this my default"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                    )
+                }
+                FloatingActionButton(
+                    onClick = { engine.recenter(byUser = true) },
+                    modifier = Modifier.size(56.dp),
+                    shape = ExpressiveShapes.medium,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp, pressedElevation = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.MyLocation, contentDescription = L.t("Re-centre"), modifier = Modifier.size(24.dp))
+                }
             }
         }
 
@@ -716,9 +761,9 @@ private fun MapScreen(engine: NavEngine, onSettings: () -> Unit) {
         val trafficMod = when {
             trafficOnTop -> Modifier.align(side(Alignment.TopStart)).sides(start = topLeftEdge + (topGap - trafficPillW) / 2, top = 16.dp)
             tripPx > 0 && !narrow -> Modifier.align(side(Alignment.BottomStart)).sides(start = 16.dp, bottom = tripH + 10.dp)
-            else -> Modifier.align(Alignment.BottomCenter).padding(bottom = if (tripPx > 0) tripH + 10.dp else 18.dp)
+            else -> Modifier.align(Alignment.BottomCenter).padding(bottom = if (tripPx > 0) tripH + 96.dp else 104.dp)
         }
-        AnimatedVisibility(engine.stoppedOverview && !previewing, modifier = trafficMod,
+        AnimatedVisibility(engine.stoppedOverview && !previewing && !engine.altListOpen && engine.following, modifier = trafficMod,
             enter = fadeIn(tween(300)), exit = fadeOut(tween(250))) {
             Row(Modifier.onSizeChanged { if (it.width > 0) trafficPillWPx = it.width }.panel(6.dp, RoundedCornerShape(20.dp), c.surface).pressClick { engine.dismissStoppedOverview() }.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Traffic, null, tint = c.accent, modifier = Modifier.size(18.dp))
@@ -1018,6 +1063,7 @@ private fun OptionsSheet(
                     Triple(Icons.Rounded.DirectionsCar, L.t("Traffic"), tog(PreferenceKeys.TRAFFIC, true)),
                     Triple(Icons.Rounded.CameraAlt, L.t("Cameras"), tog(PreferenceKeys.HAZARD_ICONS, true)),
                     Triple(Icons.Rounded.Traffic, L.t("Traffic lights"), tog(PreferenceKeys.SIGNALS, true)),
+                    Triple(Icons.Rounded.DoNotDisturbOn, L.t("Stop signs"), tog(PreferenceKeys.STOP_SIGNS, true)),
                 )
                 for (row in details.chunked(2)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for ((icon, label, st) in row) {
@@ -1531,10 +1577,14 @@ private fun TripArea(engine: NavEngine, shareEta: () -> Unit, narrow: Boolean = 
                     ) { Icon(Icons.Rounded.EvStation, L.t("Chargers ahead"), tint = Good, modifier = Modifier.size(22.dp)) }
                     soundBtn(22.dp)
                     Box(
-                        Modifier.size(44.dp).clip(btnShape).background(c.tile).border(1.dp, c.line.copy(alpha = 0.5f), btnShape).pressClick { engine.findAlternatives() },
+                        Modifier.size(44.dp).clip(btnShape)
+                            .background(if (engine.altListOpen) c.accent else c.tile)
+                            .border(1.dp, if (engine.altListOpen) c.accent else c.line.copy(alpha = 0.5f), btnShape)
+                            .pressClick { if (engine.altListOpen) engine.closeAlternatives() else engine.findAlternatives() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.AltRoute, L.t("Other routes"), tint = c.text, modifier = Modifier.size(22.dp))
+                        val altTint = if (engine.altListOpen) (if (c.accent.luminance() > 0.5f) Color(0xFF003258) else Color.White) else c.text
+                        Icon(Icons.Rounded.AltRoute, L.t("Other routes"), tint = altTint, modifier = Modifier.size(22.dp))
                     }
                     Box(
                         Modifier.size(44.dp).clip(btnShape).background(Bad).pressClick { engine.endRoute() },
@@ -1572,10 +1622,14 @@ private fun TripArea(engine: NavEngine, shareEta: () -> Unit, narrow: Boolean = 
                             ) { Icon(Icons.Rounded.EvStation, L.t("Chargers ahead"), tint = Good, modifier = Modifier.size(20.dp)) }
                             soundBtn(20.dp)
                             Box(
-                                Modifier.size(44.dp).clip(btnShape).background(c.tile).border(1.dp, c.line.copy(alpha = 0.5f), btnShape).pressClick { engine.findAlternatives() },
+                                Modifier.size(44.dp).clip(btnShape)
+                                    .background(if (engine.altListOpen) c.accent else c.tile)
+                                    .border(1.dp, if (engine.altListOpen) c.accent else c.line.copy(alpha = 0.5f), btnShape)
+                                    .pressClick { if (engine.altListOpen) engine.closeAlternatives() else engine.findAlternatives() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.AltRoute, L.t("Other routes"), tint = c.text, modifier = Modifier.size(22.dp))
+                                val altTint = if (engine.altListOpen) (if (c.accent.luminance() > 0.5f) Color(0xFF003258) else Color.White) else c.text
+                                Icon(Icons.Rounded.AltRoute, L.t("Other routes"), tint = altTint, modifier = Modifier.size(22.dp))
                             }
                             Box(
                                 Modifier.size(44.dp).clip(btnShape).background(Bad).pressClick { engine.endRoute() },
@@ -1949,6 +2003,35 @@ private fun SpeedRing(engine: NavEngine, show: Boolean, k: Double) {
 }
 
 @Composable
+private fun JunctionControlBadge(control: String, modifier: Modifier = Modifier) {
+    when (control) {
+        "lights" -> Row(
+            modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF20242A))
+                .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFEA4335)))
+            Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFFBBC04)))
+            Box(Modifier.size(5.dp).clip(CircleShape).background(Color(0xFF34A853)))
+        }
+        "stop" -> Box(
+            modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFFD32F2F))
+                .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("STOP", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 internal fun ImmTurnCard(
     engine: NavEngine, t: com.headunit.launcher.TurnInfo, compact: Boolean = false,
     /** Android Auto: no written lane advice under the lane arrows (the arrows already say it). */
@@ -1998,7 +2081,8 @@ internal fun ImmTurnCard(
         if (slim) Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             ManeuverArrow(t.maneuver, Geo.maneuverAngle(t.maneuver), Modifier.size(34.dp), roundaboutExit = t.exit, roundaboutClockwise = !engine.mirrored, exitAngle = roundaboutTurn(t.rbIn, t.rbOut))
             RollText(Geo.fmtDist(t.dist, engine.imperial), Color.White, 25.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 10.dp))
-            Text(if (t.landmark.isNotBlank()) t.landmark + (if (t.street.isNotBlank()) " · " + t.street else "") else t.street, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+            JunctionControlBadge(t.junctionControl, Modifier.padding(start = 10.dp))
+            Text(if (t.landmark.isNotBlank()) t.landmark + (if (t.street.isNotBlank()) " · " + t.street else "") else t.street, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
         } else {
         val thenIcon = t.thenManeuver != null && engine.prefs.s(PreferenceKeys.THEN_STYLE, "row") == "icon"
         Row(Modifier.padding(start = if (compact) 12.dp else 18.dp, end = if (compact) 12.dp else 16.dp, top = if (compact) 9.dp else 16.dp, bottom = if (compact) 8.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2010,6 +2094,7 @@ internal fun ImmTurnCard(
                 else RollText(Geo.fmtDist(t.dist, engine.imperial), Color.White, if (compact) 28.sp else 38.sp, fontWeight = FontWeight.Bold)
                 val ukSign = engine.prefs.b(PreferenceKeys.UKSIGNS, true) && (t.sign.isNotBlank() && t.sign != t.street || t.tag.startsWith("Exit"))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JunctionControlBadge(t.junctionControl)
                     if (t.tag.isNotBlank() && !(ukSign && t.tag.startsWith("Exit"))) Text(t.tag, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color.White.copy(alpha = 0.18f)).padding(horizontal = 7.dp, vertical = 2.dp))
                     if (!ukSign && t.sign.isNotBlank() && t.sign != t.street) Text(t.sign, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -2866,75 +2951,215 @@ private fun ItineraryCard(engine: NavEngine) {
     }
 }
 
-/** The routes box (Other routes): your route first, then each other way, with how it compares. */
+/** Docked MD3 Expressive sheet for comparing your active route with live alternatives. */
 @Composable
-private fun RoutesBox(engine: NavEngine) {
+private fun RoutesBox(engine: NavEngine, narrow: Boolean = false, alignEnd: Boolean = false, centred: Boolean = false) { TextSides {
     val c = LocalVw.current
     val eta = engine.eta
     val alts = engine.liveAlts
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(26.dp)
+    val sheetBg = if (c.dark) MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f) else MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.97f)
+    val onAccent = if (c.accent.luminance() > 0.5f) Color(0xFF003258) else Color.White
+    val subtitle = when {
+        engine.altSearching -> L.t("Looking for other routes…")
+        alts.isNotEmpty() -> L.t("Tap a route to switch to it, or tap it on the map")
+        else -> L.t("No other routes right now")
+    }
     Column(
-        Modifier.width(340.dp)
-            .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.18f))
+        Modifier
+            .padding(
+                start = if (narrow) 16.dp else if (alignEnd || centred) 0.dp else 16.dp,
+                end = if (narrow) 16.dp else if (!alignEnd || centred) 0.dp else 16.dp,
+                bottom = 16.dp
+            )
+            .then(if (narrow) Modifier.fillMaxWidth() else Modifier.width(400.dp))
+            .shadow(8.dp, shape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.22f))
             .clip(shape)
-            .background(c.surface)
-            .border(1.dp, c.line.copy(alpha = 0.65f), shape)
-            .padding(vertical = 8.dp)
+            .background(sheetBg)
+            .border(1.dp, c.line.copy(alpha = 0.6f), shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(L.t("Routes"), color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).pressClick { engine.closeAlternatives() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Close, L.t("Close"), tint = c.sub, modifier = Modifier.size(22.dp))
+        if (narrow) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 10.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(c.line.copy(alpha = 0.65f))
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.AltRoute, null, tint = c.accent, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(L.t("Other routes"), color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(subtitle, color = c.sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (engine.altSearching) {
+                CircularProgressIndicator(
+                    modifier = Modifier.padding(end = 10.dp).size(18.dp),
+                    color = c.accent,
+                    strokeWidth = 2.dp
+                )
+            }
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.tile)
+                    .border(1.dp, c.line.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .pressClick { engine.closeAlternatives() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, L.t("Close"), tint = c.text, modifier = Modifier.size(20.dp))
             }
         }
-        // yours
-        if (eta != null) RouteRow(
-            title = Geo.fmtDur(eta.secs), titleCol = c.text,
-            line2 = L.t("Arrive {0} · {1}", eta.arrive, Geo.fmtDist(eta.dist, engine.imperial)),
-            line3 = L.t("Your route") + (if (eta.delayMin >= 2) L.t(" · {0} min in traffic", eta.delayMin) else ""), selected = true,
-        ) { engine.closeAlternatives() }
-        for ((i, a) in alts.withIndex()) {
-            val secs = (eta?.secs ?: 0.0) + a.diffMin * 60.0
-            val arrive = com.headunit.launcher.Clock.hm(System.currentTimeMillis() + (secs * 1000).toLong())
-            // distance: what's left of yours up to where it turns off, then the rest of its own
-            val split = a.route.cum.getOrNull(a.divIdx) ?: 0.0
-            val toSplit = (eta?.dist ?: 0.0) - ((engine.route?.len ?: 0.0) - a.divergeOff)
-            val dist = (toSplit.coerceAtLeast(0.0) + (a.route.len - split)).coerceAtLeast(0.0)
-            val via = a.route.steps.firstOrNull { it.off > split && it.street.isNotBlank() }?.street
-            val diff = when { a.diffMin < 0 -> L.t("{0} min faster", -a.diffMin); a.diffMin > 0 -> L.t("{0} min slower", a.diffMin); else -> L.t("Same time") }
-            val traffic = when (a.traffic) { -1 -> L.t("Less traffic"); 1 -> L.t("More traffic"); else -> L.t("Similar traffic") }
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(c.line))
-            RouteRow(
-                title = "${Geo.fmtDur(secs)}  ·  $diff",
-                titleCol = if (a.diffMin < 0) Good else if (a.diffMin > 0) Warn else c.text,
-                line2 = L.t("Arrive {0} · {1}", arrive, Geo.fmtDist(dist, engine.imperial)),
-                line3 = (if (via != null) L.t("Via {0} · ", via) else "") + traffic, selected = false,
-            ) { engine.switchToAlt(i) }
+        Column(
+            Modifier
+                .padding(top = 12.dp)
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (eta != null) {
+                val activeShape = RoundedCornerShape(18.dp)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(activeShape)
+                        .background(c.accent.copy(alpha = if (c.dark) 0.18f else 0.12f))
+                        .border(2.dp, c.accent, activeShape)
+                        .pressClick { engine.closeAlternatives() }
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            Geo.fmtDur(eta.secs),
+                            color = if (eta.delayMin >= 10) Bad else c.text,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(c.accent)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, null, tint = onAccent, modifier = Modifier.size(14.dp))
+                            Text(L.t("Your route"), color = onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    Text(
+                        L.t("Arrive {0} · {1}", eta.arrive, Geo.fmtDist(eta.dist, engine.imperial)) +
+                            (if (eta.delayMin >= 2) L.t(" · {0} min in traffic", eta.delayMin) else ""),
+                        color = c.sub,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+            for ((i, a) in alts.withIndex()) {
+                val secs = (eta?.secs ?: 0.0) + a.diffMin * 60.0
+                val arrive = com.headunit.launcher.Clock.hm(System.currentTimeMillis() + (secs * 1000).toLong())
+                val split = a.route.cum.getOrNull(a.divIdx) ?: 0.0
+                val toSplit = (eta?.dist ?: 0.0) - ((engine.route?.len ?: 0.0) - a.divergeOff)
+                val dist = (toSplit.coerceAtLeast(0.0) + (a.route.len - split)).coerceAtLeast(0.0)
+                val via = a.route.steps.firstOrNull { it.off > split && it.street.isNotBlank() }?.street
+                val diff = when { a.diffMin < 0 -> L.t("{0} min faster", -a.diffMin); a.diffMin > 0 -> L.t("{0} min slower", a.diffMin); else -> L.t("Same time") }
+                val traffic = when (a.traffic) { -1 -> L.t("Less traffic"); 1 -> L.t("More traffic"); else -> L.t("Similar traffic") }
+                val badgeBg = when {
+                    a.diffMin < 0 -> if (c.dark) Color(0xFF143D29) else Color(0xFFD8F5E3)
+                    a.diffMin > 0 -> if (c.dark) Color(0xFF422C08) else Color(0xFFFFECC7)
+                    else -> c.surface
+                }
+                val badgeFg = when {
+                    a.diffMin < 0 -> if (c.dark) Color(0xFF6EE7A0) else Color(0xFF0F6B3A)
+                    a.diffMin > 0 -> if (c.dark) Color(0xFFFFCB6B) else Color(0xFF8A4F00)
+                    else -> c.sub
+                }
+                val trafficDotCol = when {
+                    a.traffic < 0 -> if (c.dark) Color(0xFF5BE38F) else Color(0xFF188038)
+                    a.traffic > 0 -> if (c.dark) Color(0xFFFF6B5E) else Color(0xFFD93025)
+                    else -> if (c.dark) Color(0xFFFFC94D) else Color(0xFFD68400)
+                }
+                val rowShape = RoundedCornerShape(18.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .background(c.tile.copy(alpha = if (c.dark) 0.78f else 0.72f))
+                        .border(1.dp, c.line.copy(alpha = 0.6f), rowShape)
+                        .pressClick { engine.switchToAlt(i) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(Geo.fmtDur(secs), color = c.text, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(badgeBg)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                            ) {
+                                Text(diff, color = badgeFg, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            L.t("Arrive {0} · {1}", arrive, Geo.fmtDist(dist, engine.imperial)),
+                            color = c.text.copy(alpha = 0.86f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (via != null) {
+                                Text(
+                                    L.t("Via {0} · ", via),
+                                    color = c.sub,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(trafficDotCol))
+                            Text(traffic, color = c.sub, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(start = 5.dp))
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .padding(start = 10.dp)
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.line.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
         }
-        if (alts.isEmpty()) Text(
-            if (engine.altSearching) L.t("Looking for other routes…") else L.t("No other routes right now"),
-            color = c.sub, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-        )
-        else Text(L.t("Tap a route to switch to it, or tap it on the map"), color = c.sub, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
     }
-}
-
-@Composable
-private fun RouteRow(title: String, titleCol: Color, line2: String, line3: String, selected: Boolean, onClick: () -> Unit) {
-    val c = LocalVw.current
-    Row(
-        Modifier.fillMaxWidth().pressClick(onClick).padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.width(4.dp).height(46.dp).clip(RoundedCornerShape(2.dp)).background(if (selected) c.accent else c.line))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = titleCol, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(line2, color = c.text, fontSize = 13.sp, maxLines = 1)
-            Text(line3, color = c.sub, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        }
-    }
-}
+} }
 
 
 /** Arabic, Hebrew and Urdu: the inside of a card reads right to left (arrow on the right, text right-aligned). */

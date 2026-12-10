@@ -42,6 +42,11 @@ class Route(
     @Volatile var freeFlow: Double = max(0.0, time - delay)
     /** Stretches of the route in tunnels, as (from, to) metres along it (from Mapbox's junction data; empty when not known). */
     @Volatile var tunnels: List<Pair<Double, Double>> = emptyList()
+    /** Traffic lights and stop signs marked on the route's own intersections (from Mapbox Directions). */
+    @Volatile var trafficSignals: List<LL> = emptyList()
+    @Volatile var stopSigns: List<LL> = emptyList()
+    /** Lane guidance sections for straight-through intersections that have dedicated turn lanes. */
+    @Volatile var throughLanes: List<LaneSec> = emptyList()
     /** Posted speed limits along the route from TomTom's road data (empty when the route came without them, e.g. offline). */
     @Volatile var limits: List<LimitSec> = emptyList()
     /** Incidents on the route that came with it (Mapbox routes carry them; TomTom's are looked up separately). */

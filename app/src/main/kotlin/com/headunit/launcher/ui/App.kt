@@ -224,6 +224,8 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
     LaunchedEffect(ribbon) { map.setRibbon(ribbon) }
     val signalsOn = prefs.b(PreferenceKeys.SIGNALS, true)
     LaunchedEffect(signalsOn) { map.signalsEnabled(signalsOn) }
+    val stopSignsOn = prefs.b(PreferenceKeys.STOP_SIGNS, true)
+    LaunchedEffect(stopSignsOn) { map.stopsEnabled(stopSignsOn) }
     // light flowing along the route line while guiding (off while the route is only being previewed)
     val flowOn = prefs.b(PreferenceKeys.ROUTEFLOW, true) && engine.route != null && !engine.previewing
     LaunchedEffect(flowOn) { map.setFlow(flowOn) }

@@ -293,13 +293,11 @@ object MapboxRest {
         // route, so English instructions are asked for there, and for Romanian, Greek, Czech and Finnish too; the app speaks its own translated directions anyway)
         val lang = if (L.lang in setOf("th", "bg", "sl", "ro", "eu", "zh", "el", "cs", "fi", "zhs", "sk", "da", "hr", "ms", "hu", "tr", "sr", "ar", "he", "ur")) "en" else L.lang
         var base = "$API/directions/v5/mapbox/driving-traffic/$coords?geometries=geojson&overview=full&steps=true" +
-            "&annotations=maxspeed,congestion,duration,distance,freeflow_speed&language=$lang&alternatives=${alternatives && via.isEmpty()}&access_token=${enc(token)}" + Vehicle.mapbox()
+            "&annotations=maxspeed,congestion,duration,distance,freeflow_speed&banner_instructions=true&language=$lang&alternatives=${alternatives && via.isEmpty()}&access_token=${enc(token)}" + Vehicle.mapbox()
         // the way you're facing, so a reroute doesn't send you the wrong way down the road you're on
         if (headingDeg >= 0) base += "&bearings=" + enc((listOf("${headingDeg.toInt() % 360},45") + List(pts.size - 1) { "" }).joinToString(";"))
         // arrive on your side of the road (the destination on the kerb side), the other points as Mapbox likes
         if (curbSide) base += "&approaches=" + enc((List(pts.size - 1) { "" } + listOf("curb")).joinToString(";"))
-        // pictures of motorway junctions, when Mapbox has them for this account
-        if (junctionPics) base += "&banner_instructions=true"
         val dep = if (departAtMs > 0) "&depart_at=" + enc(java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", java.util.Locale.US).format(java.util.Date(departAtMs))) else ""
         val attempts = ArrayList<String>()
         if (dep.isNotEmpty() && !quick) { if (ex.isNotEmpty()) attempts += "$base&exclude=$ex$dep"; attempts += "$base$dep" }
@@ -307,6 +305,7 @@ object MapboxRest {
         attempts += base
         // (the same without the free-flow speeds, should Mapbox ever refuse them: the route matters more than the delay)
         attempts += base.replace(",freeflow_speed", "")
+        attempts += base.replace("&banner_instructions=true", "").replace(",freeflow_speed", "")
         var body: String? = null
         var usedUrl = ""
         var last: IOException? = null
@@ -405,6 +404,53 @@ object MapboxRest {
         "lane_restriction" -> "laneClosed"; "disabled_vehicle", "road_hazard", "weather" -> "danger"; else -> "other"
     }
 
+    private fun parseIntersectionLanes(lanes: JSONArray, leftHand: Boolean): List<Lane> {
+        val anyActive = (0 until lanes.length()).any { n -> lanes.getJSONObject(n).let { it.optBoolean("valid", false) && it.optBoolean("active", false) } }
+        return (0 until lanes.length()).map { n ->
+            val ln = lanes.getJSONObject(n)
+            val ind = ln.optJSONArray("indications") ?: JSONArray()
+            val dirs = (0 until ind.length()).map { laneDir(ind.optString(it), leftHand) }.distinct().ifEmpty { listOf("STRAIGHT") }
+            val vi = ln.optString("valid_indication")
+            val use = ln.optBoolean("valid", false) && (!anyActive || ln.optBoolean("active", false))
+            Lane(dirs, if (use) (if (vi.isNotBlank()) laneDir(vi, leftHand) else dirs.first()) else null)
+        }
+    }
+
+    private fun parseBannerSubLanes(step: JSONObject?, leftHand: Boolean): List<Lane>? {
+        val bi = step?.optJSONArray("bannerInstructions") ?: return null
+        for (k in bi.length() - 1 downTo 0) {
+            val comps = bi.optJSONObject(k)?.optJSONObject("sub")?.optJSONArray("components") ?: continue
+            val laneComps = ArrayList<JSONObject>()
+            for (q in 0 until comps.length()) {
+                val comp = comps.optJSONObject(q) ?: continue
+                if (comp.optString("type") == "lane") laneComps += comp
+            }
+            if (laneComps.size >= 2) {
+                return laneComps.map { comp ->
+                    val ind = comp.optJSONArray("directions") ?: JSONArray()
+                    val dirs = (0 until ind.length()).map { laneDir(ind.optString(it), leftHand) }.distinct().ifEmpty { listOf("STRAIGHT") }
+                    val active = comp.optBoolean("active", false)
+                    val activeDir = comp.optString("active_direction")
+                    Lane(dirs, if (active) (if (activeDir.isNotBlank()) laneDir(activeDir, leftHand) else dirs.first()) else null)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findApproachLanes(step: JSONObject?, turnLoc: LL?, leftHand: Boolean): List<Lane>? {
+        val ints = step?.optJSONArray("intersections") ?: return null
+        for (ii in ints.length() - 1 downTo 0) {
+            val x = ints.optJSONObject(ii) ?: continue
+            val lanes = x.optJSONArray("lanes") ?: continue
+            if (lanes.length() < 2) continue
+            val locArr = x.optJSONArray("location") ?: continue
+            val loc = LL(locArr.getDouble(1), locArr.getDouble(0))
+            if (turnLoc == null || Geo.dist(loc, turnLoc) <= 220.0) return parseIntersectionLanes(lanes, leftHand)
+        }
+        return null
+    }
+
     private fun parse(r: JSONObject, leftHand: Boolean): Route {
         val pts = ArrayList<LL>()
         val g = r.getJSONObject("geometry").getJSONArray("coordinates")
@@ -417,6 +463,9 @@ object MapboxRest {
         val k = if (apiLen > 0) total / apiLen else 1.0
         val steps = ArrayList<Step>()
         val laneSecs = ArrayList<LaneSec>()
+        val throughSecs = ArrayList<LaneSec>()
+        val routeSignals = ArrayList<LL>()
+        val routeStops = ArrayList<LL>()
         val sevList = ArrayList<Int>()
         val segDur = ArrayList<Double>()
         // what each stretch would take with no traffic (from Mapbox's free-flow speed), -1 where it isn't given
@@ -431,6 +480,22 @@ object MapboxRest {
         val rbOthers = ArrayList<Double>()
         // tunnels: each junction marked "tunnel" starts one, running to the next junction (or the end of its step)
         val tunnelSpots = ArrayList<Pair<LL, LL?>>()
+        fun intOffset(x: JSONObject, loc: LL, minOff: Double, maxOff: Double): Double {
+            val gi = x.optInt("geometry_index", -1)
+            if (gi in pts.indices && Geo.dist(pts[gi], loc) < 30.0) return cum[gi]
+            val lgi = legPtStart + gi
+            if (gi >= 0 && lgi in pts.indices && Geo.dist(pts[lgi], loc) < 30.0) return cum[lgi]
+            var bi = -1
+            var bd = Double.MAX_VALUE
+            for (idx in pts.indices) {
+                val c = cum[idx]
+                if (c < minOff - 30.0) continue
+                if (c > maxOff + 30.0) break
+                val d = Geo.dist(pts[idx], loc)
+                if (d < bd) { bd = d; bi = idx }
+            }
+            return if (bi >= 0) cum[bi] else minOff
+        }
         for (li in 0 until legs.length()) {
             val leg = legs.getJSONObject(li)
             var off = legStart
@@ -445,9 +510,35 @@ object MapboxRest {
                 val m = s.optJSONObject("maneuver") ?: JSONObject()
                 val type = m.optString("type"); val mod = m.optString("modifier")
                 val at = off * k
+                val ints = s.optJSONArray("intersections")
+                // extract every intersection's traffic lights, stop signs, and straight-through turn lanes
+                if (ints != null) {
+                    val stepEndOff = (off + s.optDouble("distance", 0.0)) * k
+                    for (ii in 0 until ints.length()) {
+                        val x = ints.optJSONObject(ii) ?: continue
+                        val locArr = x.optJSONArray("location") ?: continue
+                        val loc = LL(locArr.getDouble(1), locArr.getDouble(0))
+                        if (x.optBoolean("traffic_signal", false) && (routeSignals.isEmpty() || Geo.dist(routeSignals.last(), loc) > 22.0)) {
+                            routeSignals += loc
+                        }
+                        if (x.optBoolean("stop_sign", false) && (routeStops.isEmpty() || Geo.dist(routeStops.last(), loc) > 22.0)) {
+                            routeStops += loc
+                        }
+                        if (ii >= 1 && (x.optJSONArray("lanes")?.length() ?: 0) >= 2) {
+                            val io = intOffset(x, loc, at, stepEndOff)
+                            if (stepEndOff - io > 95.0 && io - at > 20.0) {
+                                val out = parseIntersectionLanes(x.getJSONArray("lanes"), leftHand)
+                                if (out.size >= 2 && out.any { it.follow != null } && out.any { it.follow == null }) {
+                                    val prevEnd = throughSecs.lastOrNull()?.end ?: at
+                                    val tFrom = max(max(at, prevEnd + 15.0), io - 180.0)
+                                    if (tFrom < io - 12.0) throughSecs += LaneSec(tFrom, io, out)
+                                }
+                            }
+                        }
+                    }
+                }
                 // a roundabout's exits, from the junctions round it: every road off the ring other than the ring itself
                 try {
-                    val ints = s.optJSONArray("intersections")
                     if (rbIdx >= 0 && ints != null && ints.length() > 0) {
                         // the first junction of the step after the roundabout is where you leave it: its "out" is your exit
                         val x = ints.getJSONObject(0); val b = x.optJSONArray("bearings")
@@ -468,7 +559,6 @@ object MapboxRest {
                     }
                 } catch (e: Exception) { rbIdx = -1 }
                 try {
-                    val ints = s.optJSONArray("intersections")
                     if (ints != null) for (ii in 0 until ints.length()) {
                         val x = ints.getJSONObject(ii)
                         val cl = x.optJSONArray("classes") ?: continue
@@ -481,7 +571,6 @@ object MapboxRest {
                 } catch (e: Exception) { }
                 // the lights along this step after its turn: passed on the way to the next one
                 val sigHere = try {
-                    val ints = s.optJSONArray("intersections")
                     if (ints == null) 0 else (1 until ints.length()).count { ints.optJSONObject(it)?.optBoolean("traffic_signal", false) == true }
                 } catch (e: Exception) { 0 }
                 // a stop on the way: not a step of its own (the next leg carries on from it)
@@ -496,41 +585,42 @@ object MapboxRest {
                     val exit = if (man.startsWith("ROUNDABOUT")) m.optInt("exit", 0) else 0
                     // Mapbox's picture of the junction (from its banner instructions, when asked for and it has one)
                     var pic = ""
-                    s.optJSONArray("bannerInstructions")?.let { bi ->
+                    if (junctionPics) s.optJSONArray("bannerInstructions")?.let { bi ->
                         for (k in 0 until bi.length()) {
                             val comps = bi.optJSONObject(k)?.optJSONObject("view")?.optJSONArray("components") ?: continue
                             for (q in 0 until comps.length()) { val u = comps.optJSONObject(q)?.optString("imageURL").orEmpty(); if (u.startsWith("https://")) { pic = u; break } }
                             if (pic.isNotEmpty()) break
                         }
                     }
-                    // traffic lights or a stop sign at the turn itself (the step's first junction), for "At the traffic lights, turn right"
-                    val j0 = s.optJSONArray("intersections")?.optJSONObject(0)
+                    val ml = m.optJSONArray("location")?.let { LL(it.getDouble(1), it.getDouble(0)) }
+                    val prevStep = if (si > 0) ss.optJSONObject(si - 1) else null
+                    val prevLast = prevStep?.optJSONArray("intersections")?.let { a -> if (a.length() > 0) a.optJSONObject(a.length() - 1) else null }
+                    val prevLastNear = prevLast?.optJSONArray("location")?.let { l -> ml != null && Geo.dist(LL(l.getDouble(1), l.getDouble(0)), ml) < 25.0 } == true
+                    // traffic lights or a stop sign at the turn itself (either on j0 or the stop-bar node at the end of prevStep)
+                    val j0 = ints?.optJSONObject(0)
+                    val hasLights = j0?.optBoolean("traffic_signal", false) == true || (prevLastNear && prevLast?.optBoolean("traffic_signal", false) == true)
+                    val hasStop = j0?.optBoolean("stop_sign", false) == true || (prevLastNear && prevLast?.optBoolean("stop_sign", false) == true)
                     steps += Step(at, man, street, m.optString("instruction"), exit, if (type == "off ramp") s.optString("exits").substringBefore(';') else "", s.optString("destinations"), junctionPic = pic,
                         rbIn = if (type == "roundabout" || type == "rotary") m.optDouble("bearing_before", -1.0) else -1.0,
-                        lights = j0?.optBoolean("traffic_signal", false) == true, stopSign = j0?.optBoolean("stop_sign", false) == true, lightsBefore = sigOnWay)
+                        lights = hasLights, stopSign = hasStop, lightsBefore = sigOnWay)
                     sigOnWay = sigHere
                     if (type == "roundabout" || type == "rotary") rbIdx = steps.size - 1
-                    // the lanes at this junction: which go where, and the ones to be in
+                    // the lanes at this junction: check prevStep banner sub-components, prevStep approach intersections, then j0
                     try {
-                        val lanes = s.optJSONArray("intersections")?.optJSONObject(0)?.optJSONArray("lanes")
-                        if (lanes != null && lanes.length() >= 2 && type != "depart" && type != "arrive") {
-                            // Mapbox marks the lanes you can use ("valid") and, of those, the ones to be in ("active"): when it picks
-                            // some, only those are lit (two lanes lit where the road is really keep-left came from using every valid one)
-                            val anyActive = (0 until lanes.length()).any { n -> lanes.getJSONObject(n).let { it.optBoolean("valid", false) && it.optBoolean("active", false) } }
-                            val out = (0 until lanes.length()).map { n ->
-                                val ln = lanes.getJSONObject(n)
-                                val ind = ln.optJSONArray("indications") ?: JSONArray()
-                                val dirs = (0 until ind.length()).map { laneDir(ind.optString(it), leftHand) }.distinct().ifEmpty { listOf("STRAIGHT") }
-                                val vi = ln.optString("valid_indication")
-                                val use = ln.optBoolean("valid", false) && (!anyActive || ln.optBoolean("active", false))
-                                Lane(dirs, if (use) (if (vi.isNotBlank()) laneDir(vi, leftHand) else dirs.first()) else null)
+                        if (type != "depart" && type != "arrive") {
+                            val out = parseBannerSubLanes(prevStep, leftHand)?.takeIf { it.size >= 2 }
+                                ?: findApproachLanes(prevStep, ml, leftHand)
+                                ?: j0?.optJSONArray("lanes")?.takeIf { it.length() >= 2 }?.let { parseIntersectionLanes(it, leftHand) }
+                            if (out != null && out.size >= 2) {
+                                // shown from 300 m out, but never before an earlier junction >95 m away (so a turn-pocket flare doesn't clamp itself)
+                                var from = max(prevOff * k, at - 300.0)
+                                if (lastPassed != null && ml != null && Geo.dist(lastPassed!!, ml) > 95.0) {
+                                    from = max(from, at - Geo.dist(lastPassed!!, ml) + 15.0)
+                                }
+                                val isStraightStep = man == "STRAIGHT" || man == "FOLLOW"
+                                val useful = out.any { it.follow != null } && (!isStraightStep || out.any { it.follow == null })
+                                if (useful && from < at - 8.0) laneSecs += LaneSec(from, at, out)
                             }
-                            // shown from 300 m out, but never before a junction still to be passed on the way (with two slip roads close
-                            // together, the second one's lanes lit up at the first and made it look like the exit to take)
-                            var from = max(prevOff * k, at - 300.0)
-                            val ml = m.optJSONArray("location")
-                            if (lastPassed != null && ml != null) from = max(from, at - Geo.dist(lastPassed!!, LL(ml.getDouble(1), ml.getDouble(0))) + 15.0)
-                            if (out.any { it.follow != null } && out.any { it.follow == null } && from < at - 20.0) laneSecs += LaneSec(from, at, out)
                         }
                     } catch (e: Exception) { }
                 }
@@ -643,7 +733,10 @@ object MapboxRest {
                 if (s1 > s0 + 5.0) tun += s0 to s1
             }
         } catch (e: Exception) { }
-        return Route(pts, cum, steps, total, time, delay, laneSecs, sev).also { it.delays = delays; it.limits = limits; it.incidents = incidents; it.tunnels = tun }
+        return Route(pts, cum, steps, total, time, delay, laneSecs, sev).also {
+            it.delays = delays; it.limits = limits; it.incidents = incidents; it.tunnels = tun
+            it.trafficSignals = routeSignals; it.stopSigns = routeStops; it.throughLanes = throughSecs
+        }
     }
 
     // ------------------------------------------------------------------ search
